@@ -60,7 +60,7 @@ Deploy the skill into your target repo, then ask the agent to apply it:
 
 ```powershell
 cd agents\skills
-.\Deploy-Skill.ps1 -TargetRepoPath C:\repos\my-app
+.\Deploy-Skill.ps1 -TargetRepoPath C:\repos\my-app -SkillName apply-agent-instructions
 # Writes to .github/skills/, .claude/skills/, and .agents/skills/ by default.
 # Use -Agent copilot|claude|neutral to scope to one convention.
 ```

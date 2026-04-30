@@ -15,7 +15,7 @@
     Absolute path to the target repository's working tree.
 
 .PARAMETER SkillName
-    Skill folder name under agents/skills/. Defaults to 'apply-agent-instructions'.
+    Skill folder name under agents/skills/ in misc-tools (e.g. 'apply-agent-instructions').
 
 .PARAMETER Agent
     Which agent convention(s) to deploy under. One of: copilot, claude, neutral, all.
@@ -31,17 +31,18 @@
     Git ref (branch/tag/sha). Defaults to 'main'.
 
 .EXAMPLE
-    ./Deploy-Skill.ps1 -TargetRepoPath E:\rajfinancial
+    ./Deploy-Skill.ps1 -TargetRepoPath E:\rajfinancial -SkillName apply-agent-instructions
 
 .EXAMPLE
-    ./Deploy-Skill.ps1 -TargetRepoPath E:\rajfinancial -Agent copilot
+    ./Deploy-Skill.ps1 -TargetRepoPath E:\rajfinancial -SkillName apply-agent-instructions -Agent copilot
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
     [string]$TargetRepoPath,
 
-    [string]$SkillName = 'apply-agent-instructions',
+    [Parameter(Mandatory)]
+    [string]$SkillName,
 
     [ValidateSet('copilot', 'claude', 'neutral', 'all')]
     [string]$Agent = 'all',
