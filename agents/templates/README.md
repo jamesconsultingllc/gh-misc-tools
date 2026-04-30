@@ -31,6 +31,7 @@ misc-tools/
     │   ├── Sync-SharedAgents.ps1      # Push _shared/AGENTS.md to all 3 template repos
     │   └── README.md                  # This file
     └── skills/
+        ├── Deploy-Skill.ps1           # Copy a skill into a target repo
         └── apply-agent-instructions/  # Agent skill for intelligent merge
             ├── SKILL.md
             └── references/
@@ -55,8 +56,16 @@ gh repo create jamesconsultingllc/my-new-lib --template jamesconsultingllc/templ
 
 ### Option A: Agent Skill (recommended — intelligent merge)
 
-Copy the `agents/skills/apply-agent-instructions/` folder into your target repo
-(or your user-level skills directory), then ask the agent:
+Deploy the skill into your target repo, then ask the agent to apply it:
+
+```powershell
+cd agents\skills
+.\Deploy-Skill.ps1 -TargetRepoPath C:\repos\my-app
+# Writes to .github/skills/, .claude/skills/, and .agents/skills/ by default.
+# Use -Agent copilot|claude|neutral to scope to one convention.
+```
+
+Then in your agent chat:
 
 > Apply agent instructions to this repo
 
@@ -122,4 +131,5 @@ Template repos are snapshots — downstream repos don't auto-update.
 |------|---------|
 | `Add-AgentInstructions.ps1` | Download template files from GitHub into a target repo |
 | `Sync-SharedAgents.ps1` | Push `_shared/AGENTS.md` to all 3 template repos via GitHub API |
+| `Deploy-Skill.ps1` | Copy a skill from misc-tools into a target repo (`.github/skills/`, `.claude/skills/`, `.agents/skills/`) |
 | `apply-agent-instructions` skill | Agent-driven intelligent merge (detects stack, compares sections, preserves custom content) |
