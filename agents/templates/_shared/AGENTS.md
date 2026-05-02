@@ -293,6 +293,39 @@ All code must follow **OWASP WSTG v4.2** and address **OWASP Top 10:2025**.
 
 ---
 
+## Pull Request Review Workflow
+
+**Every PR must pass an iterative Copilot review loop before merge.** No exceptions.
+
+### The Loop
+
+1. **Open the PR** — Push the branch, open the pull request, and **immediately request a Copilot review** on it.
+2. **Watch for comments** — Monitor the PR for Copilot review comments as they arrive.
+3. **Address every comment** — For each comment, either:
+   - **Fix it** — Make the code change, push, and **resolve the conversation**, or
+   - **Justify it** — Reply with a clear, specific reason the comment does not apply (link to existing analyzer rules, architecture tests, OWASP guidance, or the relevant section of `AGENTS.md` / `src/AGENTS.md` when applicable), then **resolve the conversation**.
+4. **Re-request Copilot review** — After pushing fixes (or justifying-and-resolving), **re-request a Copilot review** on the PR.
+5. **Iterate** — Repeat steps 2–4 until a Copilot re-review returns **zero new comments**. That clean re-review is the **merge gate**.
+
+### Rules
+
+- **Do not merge with unresolved review comments.** Every conversation must be resolved (fixed or justified) before merge.
+- **Do not dismiss reviews to bypass the loop.** Dismissing a Copilot review to skip iteration is a process violation.
+- **Human reviewers are additive, not a substitute.** A human approval does not replace the Copilot loop, and a clean Copilot review does not replace required human approvals. Both must be satisfied per branch protection rules.
+- **Prefer linking over re-explaining.** When a comment is already addressed by an existing analyzer rule, architecture test, or `AGENTS.md` directive, link to it in your justification rather than restating the rationale.
+- **Treat false positives as signal.** If Copilot repeatedly flags the same non-issue, consider tightening the analyzer rule, architecture test, or `AGENTS.md` guidance so future PRs avoid the noise.
+
+### Merge Gate Checklist
+
+- [ ] Copilot review requested on PR open
+- [ ] All Copilot comments addressed (fixed or justified) and conversations resolved
+- [ ] Copilot re-review requested after the most recent push
+- [ ] Most recent Copilot re-review returned zero new comments
+- [ ] Required human reviewer approvals obtained
+- [ ] All CI checks (build, tests, analyzers, arch tests) green
+
+---
+
 ## Azure DevOps Integration
 
 ### Before Starting a Task
