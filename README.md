@@ -36,7 +36,7 @@ gh misc-tools deploy-all -Agent copilot
 gh misc-tools deploy-skill apply-agent-instructions -TargetRepoPath ~/repos/my-app
 
 # Update when new skills land
-gh extension upgrade misc-tools
+gh extension upgrade gh-misc-tools
 ```
 
 ## Subcommands

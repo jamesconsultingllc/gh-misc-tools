@@ -49,7 +49,7 @@ EXAMPLES
   gh misc-tools deploy-all -Agent copilot
 
 UPDATING
-  gh extension upgrade misc-tools
+  gh extension upgrade gh-misc-tools
 EOF
 }
 
@@ -76,7 +76,7 @@ case "$cmd" in
         deploy_script="$SCRIPT_DIR/agents/skills/Deploy-Skill.ps1"
         if [[ ! -f "$deploy_script" ]]; then
             echo "error: Deploy-Skill.ps1 not found at $deploy_script" >&2
-            echo "  the extension clone may be incomplete; try: gh extension upgrade misc-tools" >&2
+            echo "  the extension clone may be incomplete; try: gh extension upgrade gh-misc-tools" >&2
             exit 1
         fi
         exec pwsh -NoProfile -File "$deploy_script" -SkillName "$skill" "$@"
@@ -91,7 +91,7 @@ case "$cmd" in
         fi
         if [[ ! -f "$deploy_script" ]]; then
             echo "error: Deploy-Skill.ps1 not found at $deploy_script" >&2
-            echo "  the extension clone may be incomplete; try: gh extension upgrade misc-tools" >&2
+            echo "  the extension clone may be incomplete; try: gh extension upgrade gh-misc-tools" >&2
             exit 1
         fi
         # A skill is any subdirectory of agents/skills/ that contains SKILL.md.
