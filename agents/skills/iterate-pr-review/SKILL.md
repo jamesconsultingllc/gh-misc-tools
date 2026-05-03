@@ -66,6 +66,11 @@ If `state != "OPEN"`, stop and report. Do not iterate on closed/merged PRs.
 
 ### Step 1: Request Copilot review
 
+> Note: this single call also seeds the baseline timestamp used in Step 2.
+> When following the scripted variant, the `gh pr edit ... --add-reviewer`
+> line inside Step 2's loop **replaces** this step rather than running in
+> addition to it — do not double-request.
+
 Always re-request, even if you previously did so — re-adding a reviewer who
 has already reviewed re-requests them on the latest commit.
 
@@ -78,25 +83,31 @@ silently no-op when the ID is repo-specific or stale (see AGENTS.md).
 
 ### Step 2: Poll for the review
 
-Capture a baseline timestamp before requesting, then poll the GraphQL
-`reviews` and `reviewThreads` fields every 30s. Break when:
+Capture a baseline timestamp **immediately before** the single Copilot
+re-request, then poll the GraphQL `reviews` and `reviewThreads` fields every
+30s. Break when:
 
-- `reviews[-1].submittedAt > baseline`, **or**
+- the most recent review **by the Copilot reviewer** has
+  `submittedAt > baseline`, **or**
 - `reviewThreads` contains at least one `isResolved == false` node.
 
-> Note: the unresolved check intentionally does not filter by timestamp.
-> GitHub does not expose a creation timestamp on the thread itself, only on
-> its comments, and any unresolved thread blocks merge regardless of age.
+> Note: filter `latest` by author login. A human review landing first would
+> otherwise satisfy the timestamp check and end the poll before Copilot has
+> weighed in. Also: the unresolved check intentionally does not filter by
+> timestamp — GitHub does not expose a creation timestamp on the thread
+> itself, only on its comments, and any unresolved thread blocks merge
+> regardless of age.
 
 ```bash
+COPILOT_LOGIN=copilot-pull-request-reviewer
 BEFORE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-gh pr edit "$PR" --add-reviewer copilot-pull-request-reviewer
+gh pr edit "$PR" --add-reviewer "$COPILOT_LOGIN"
 for i in $(seq 1 30); do
   sleep 30
   out=$(gh api graphql -f query='query($owner:String!,$repo:String!,$pr:Int!) {
     repository(owner:$owner, name:$repo) {
       pullRequest(number:$pr) {
-        reviews(last:3) { nodes { author { login } state submittedAt } }
+        reviews(last:20) { nodes { author { login } state submittedAt } }
         reviewThreads(first:100) {
           pageInfo { hasNextPage }
           nodes { isResolved }
@@ -104,9 +115,11 @@ for i in $(seq 1 30); do
       }
     }
   }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR")
-  # Default to empty string (not "none") so the lexicographic comparison below
-  # never accidentally evaluates true against a real ISO-8601 timestamp.
-  latest=$(echo "$out" | jq -r '.data.repository.pullRequest.reviews.nodes[-1].submittedAt // ""')
+  # Only consider reviews authored by the Copilot reviewer; default to empty
+  # string (not "none") so the lex comparison below cannot accidentally
+  # evaluate true against a real ISO-8601 timestamp.
+  latest=$(echo "$out" | jq -r --arg login "$COPILOT_LOGIN" \
+    '[.data.repository.pullRequest.reviews.nodes[] | select(.author.login==$login)] | (last // {}) | .submittedAt // ""')
   unres=$(echo "$out" | jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved==false)] | length')
   more=$(echo  "$out" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage')
   echo "[$i $(date +%T)] latest=${latest:-none} unresolved=$unres hasNextPage=$more"
@@ -116,39 +129,54 @@ done
 ```
 
 If `hasNextPage == true`, paginate Step 3 with `after:` cursors before
-trusting `unres`. If the loop exits with no new review and `unres == 0`
-after ~15 minutes, treat the PR as cleared (Copilot already approved/no
-comments).
+trusting `unres`. If the loop exits with no new Copilot review and
+`unres == 0` after ~15 minutes, treat the PR as cleared (Copilot already
+approved/no comments).
 
 ### Step 3: Fetch every unresolved thread
 
-Use `first:100` (the GraphQL max) and follow `pageInfo.endCursor` until
-`hasNextPage` is false so large PRs are not silently truncated:
+Use `first:100` (the GraphQL max) for both threads and their comments, and
+follow `pageInfo.endCursor` until `hasNextPage` is false so large PRs are
+not silently truncated. Only pass the `after` variable when you actually
+have a cursor — `gh api -F after="null"` would send the literal string
+`"null"` and GitHub would reject it as an invalid cursor.
 
 ```bash
-cursor=null
+cursor=""
 while : ; do
-  page=$(gh api graphql -f query='query($owner:String!,$repo:String!,$pr:Int!,$after:String) {
-    repository(owner:$owner, name:$repo) {
-      pullRequest(number:$pr) {
-        reviewThreads(first:100, after:$after) {
-          pageInfo { hasNextPage endCursor }
-          nodes {
-            id isResolved path line
-            comments(first:10) {
-              nodes { author { login } body createdAt }
+  if [ -z "$cursor" ]; then
+    args=()
+  else
+    args=(-F after="$cursor")
+  fi
+  page=$(gh api graphql "${args[@]}" \
+    -f query='query($owner:String!,$repo:String!,$pr:Int!,$after:String) {
+      repository(owner:$owner, name:$repo) {
+        pullRequest(number:$pr) {
+          reviewThreads(first:100, after:$after) {
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              id isResolved path line
+              comments(first:100) {
+                pageInfo { hasNextPage }
+                nodes { author { login } body createdAt }
+              }
             }
           }
         }
       }
-    }
-  }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR" -F after="$cursor")
+    }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR")
   echo "$page" | jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved==false)]'
   has=$(echo "$page" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage')
   [ "$has" = "true" ] || break
   cursor=$(echo "$page" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor')
 done
 ```
+
+If any thread reports `comments.pageInfo.hasNextPage == true`, paginate that
+thread's comments separately (`pullRequest.reviewThread(id:...)`) before
+deciding how to address it — the most recent and most relevant comment is
+often at the end of a long discussion.
 
 ### Step 4: Address each unresolved thread
 
