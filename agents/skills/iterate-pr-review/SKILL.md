@@ -131,7 +131,12 @@ open_threads=$(echo "$precheck" | jq '[.data.repository.pullRequest.reviewThread
 more_threads=$(echo "$precheck" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage')
 if [ "$open_threads" -gt 0 ] || [ "$more_threads" = "true" ]; then
   echo "unresolved threads exist (open=$open_threads more=$more_threads); skipping re-request, going to Step 3"
-  # Skip the rest of Step 2; address what's already there first.
+  # Stop Step 2 here. The poll below is intentionally inside the `else`
+  # branch so a copy/paste run of this whole block does the right thing
+  # without needing an outer wrapper. In a function, replace this `:` with
+  # `return 0`; in a top-level script, with `exit 0` (or `continue` if
+  # this whole block is itself inside a higher loop).
+  :
 else
   # 2. Capture the server-provided baseline FIRST. Fetching updatedAt before
   #    the re-request avoids the race where Copilot's review submission lands
@@ -146,41 +151,41 @@ else
     | jq -r '.data.repository.pullRequest.updatedAt')
   # 3. Issue exactly one re-request.
   gh pr edit "$PR" --add-reviewer "$COPILOT_LOGIN"
-fi
-# 4. Poll. (Skipped naturally when we jumped to Step 3 above — wrap this in
-#    `if [ "$open_threads" -eq 0 ] && [ "$more_threads" != "true" ]; then`
-#    in your runner script, or just `break` out of Step 2 above.)
-for i in $(seq 1 30); do
-  sleep 30
-  out=$(gh api graphql -f query='query($owner:String!,$repo:String!,$pr:Int!) {
-    repository(owner:$owner, name:$repo) {
-      pullRequest(number:$pr) {
-        # last:100 is the GraphQL max. last:20 risked missing the most
-        # recent Copilot review on busy PRs where >20 review events sat
-        # between baseline and the new submission.
-        reviews(last:100) { nodes { author { login } state submittedAt } }
-        reviewThreads(first:100) {
-          pageInfo { hasNextPage }
-          nodes { isResolved }
+  # 4. Poll. The `for` loop lives inside this `else` branch so it only
+  #    runs in the clean-PR path; the unresolved-PR path above falls
+  #    through to Step 3 without ever touching $BEFORE.
+  for i in $(seq 1 30); do
+    sleep 30
+    out=$(gh api graphql -f query='query($owner:String!,$repo:String!,$pr:Int!) {
+      repository(owner:$owner, name:$repo) {
+        pullRequest(number:$pr) {
+          # last:100 is the GraphQL max. last:20 risked missing the most
+          # recent Copilot review on busy PRs where >20 review events sat
+          # between baseline and the new submission.
+          reviews(last:100) { nodes { author { login } state submittedAt } }
+          reviewThreads(first:100) {
+            pageInfo { hasNextPage }
+            nodes { isResolved }
+          }
         }
       }
-    }
-  }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR")
-  # Only consider reviews authored by the Copilot reviewer; default to empty
-  # string (not "none") so the lex comparison below cannot accidentally
-  # evaluate true against a real ISO-8601 timestamp.
-  latest=$(echo "$out" | jq -r --arg login "$COPILOT_LOGIN" \
-    '[.data.repository.pullRequest.reviews.nodes[] | select(.author.login==$login)] | (last // {}) | .submittedAt // ""')
-  unres=$(echo "$out" | jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved==false)] | length')
-  more=$(echo  "$out" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage')
-  echo "[$i $(date +%T)] latest=${latest:-none} unresolved=$unres hasNextPage=$more"
-  if [ -n "$latest" ] && [ "$latest" \> "$BEFORE" ]; then break; fi
-  if [ "$unres" -gt 0 ]; then break; fi
-  # hasNextPage only means there are >100 threads on the PR; it does NOT imply
-  # any unresolved threads. Don't break on it — just note that the unres count
-  # is incomplete and let Step 3 do the full paginated read once we do break.
-  [ "$more" = "true" ] && echo "  (note: >100 threads exist; unresolved count above is a lower bound)"
-done
+    }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR")
+    # Only consider reviews authored by the Copilot reviewer; default to empty
+    # string (not "none") so the lex comparison below cannot accidentally
+    # evaluate true against a real ISO-8601 timestamp.
+    latest=$(echo "$out" | jq -r --arg login "$COPILOT_LOGIN" \
+      '[.data.repository.pullRequest.reviews.nodes[] | select(.author.login==$login)] | (last // {}) | .submittedAt // ""')
+    unres=$(echo "$out" | jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved==false)] | length')
+    more=$(echo  "$out" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage')
+    echo "[$i $(date +%T)] latest=${latest:-none} unresolved=$unres hasNextPage=$more"
+    if [ -n "$latest" ] && [ "$latest" \> "$BEFORE" ]; then break; fi
+    if [ "$unres" -gt 0 ]; then break; fi
+    # hasNextPage only means there are >100 threads on the PR; it does NOT imply
+    # any unresolved threads. Don't break on it — just note that the unres count
+    # is incomplete and let Step 3 do the full paginated read once we do break.
+    [ "$more" = "true" ] && echo "  (note: >100 threads exist; unresolved count above is a lower bound)"
+  done
+fi
 ```
 
 If the loop exits with no new Copilot review and `unres == 0` after ~15
