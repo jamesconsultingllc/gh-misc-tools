@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# gh-misc-tools — gh CLI extension entry point for jamesconsultingllc/gh-misc-tools.
+#
+# Installed via:  gh extension install jamesconsultingllc/gh-misc-tools
+# Invoked as:     gh misc-tools <subcommand> [args...]
+#
+# Subcommands:
+#   deploy-skill <SkillName> [Deploy-Skill.ps1 args...]
+#       Install an agent skill globally or into a target repo.
+#       Wraps agents/skills/Deploy-Skill.ps1.
+
+set -euo pipefail
+
+# When gh runs an extension, the extension's clone lives at
+# ~/.local/share/gh/extensions/gh-<name>/ (Linux/macOS) or the equivalent on
+# Windows. $0 points at gh-misc-tools inside that directory, so we resolve
+# script directory portably.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+usage() {
+    cat <<'EOF'
+gh misc-tools — utilities from jamesconsultingllc/gh-misc-tools
+
+USAGE
+  gh misc-tools <subcommand> [args...]
+
+SUBCOMMANDS
+  deploy-skill <SkillName> [-TargetRepoPath <path>] [-Agent copilot|claude|neutral|all]
+                           [-SourceOwner <owner>] [-SourceRepo <repo>] [-Ref <ref>]
+      Install one agent skill. Defaults to a global per-user install
+      (~/.copilot/skills, ~/.claude/skills, ~/.agents/skills) when
+      -TargetRepoPath is omitted.
+
+  deploy-all [args...]
+      Run deploy-skill for every skill under agents/skills/. All extra
+      arguments forward to each invocation (e.g. -Agent copilot).
+
+  list
+      List available skill names.
+
+  help
+      Show this message.
+
+EXAMPLES
+  gh misc-tools list
+  gh misc-tools deploy-skill iterate-pr-review
+  gh misc-tools deploy-skill apply-agent-instructions -Agent copilot
+  gh misc-tools deploy-skill iterate-pr-review -TargetRepoPath ~/repos/myrepo
+  gh misc-tools deploy-all -Agent copilot
+
+UPDATING
+  gh extension upgrade misc-tools
+EOF
+}
+
+require_pwsh() {
+    if ! command -v pwsh >/dev/null 2>&1; then
+        echo "error: 'pwsh' (PowerShell 7+) is required but not on PATH." >&2
+        echo "  install: https://learn.microsoft.com/powershell/scripting/install/installing-powershell" >&2
+        exit 127
+    fi
+}
+
+cmd="${1:-help}"
+shift || true
+
+case "$cmd" in
+    deploy-skill)
+        if [[ $# -lt 1 ]]; then
+            echo "error: deploy-skill requires <SkillName>" >&2
+            echo "usage: gh misc-tools deploy-skill <SkillName> [args...]" >&2
+            exit 2
+        fi
+        require_pwsh
+        skill="$1"; shift
+        deploy_script="$SCRIPT_DIR/agents/skills/Deploy-Skill.ps1"
+        if [[ ! -f "$deploy_script" ]]; then
+            echo "error: Deploy-Skill.ps1 not found at $deploy_script" >&2
+            echo "  the extension clone may be incomplete; try: gh extension upgrade misc-tools" >&2
+            exit 1
+        fi
+        exec pwsh -NoProfile -File "$deploy_script" -SkillName "$skill" "$@"
+        ;;
+    deploy-all)
+        require_pwsh
+        skills_dir="$SCRIPT_DIR/agents/skills"
+        if [[ ! -d "$skills_dir" ]]; then
+            echo "error: skills directory not found at $skills_dir" >&2
+            exit 1
+        fi
+        # A skill is any subdirectory of agents/skills/ that contains SKILL.md.
+        mapfile -t skills < <(find "$skills_dir" -mindepth 2 -maxdepth 2 -name SKILL.md -print0 \
+            | xargs -0 -I {} dirname {} | xargs -n1 basename | sort)
+        if [[ ${#skills[@]} -eq 0 ]]; then
+            echo "error: no skills found under $skills_dir" >&2
+            exit 1
+        fi
+        echo "Deploying ${#skills[@]} skill(s): ${skills[*]}"
+        for skill in "${skills[@]}"; do
+            echo
+            echo "=== $skill ==="
+            pwsh -NoProfile -File "$skills_dir/Deploy-Skill.ps1" -SkillName "$skill" "$@"
+        done
+        ;;
+    list)
+        skills_dir="$SCRIPT_DIR/agents/skills"
+        if [[ ! -d "$skills_dir" ]]; then
+            echo "error: skills directory not found at $skills_dir" >&2
+            exit 1
+        fi
+        find "$skills_dir" -mindepth 2 -maxdepth 2 -name SKILL.md -print0 \
+            | xargs -0 -I {} dirname {} | xargs -n1 basename | sort
+        ;;
+    help|-h|--help|"")
+        usage
+        ;;
+    *)
+        echo "error: unknown subcommand '$cmd'" >&2
+        echo >&2
+        usage >&2
+        exit 2
+        ;;
+esac
