@@ -24,4 +24,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $deploy = Join-Path $PSScriptRoot '..' 'Deploy-Skill.ps1'
+if (-not (Test-Path -LiteralPath $deploy -PathType Leaf)) {
+    throw "Deploy-Skill.ps1 not found at $deploy. This wrapper must be run from the misc-tools repo checkout (agents/skills/apply-agent-instructions/Install.ps1), not from a deployed skill location. To install from elsewhere, clone https://github.com/jamesconsultingllc/misc-tools and run agents/skills/Deploy-Skill.ps1 -SkillName apply-agent-instructions."
+}
 & $deploy -SkillName 'apply-agent-instructions' @PSBoundParameters
