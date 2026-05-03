@@ -12,7 +12,7 @@ description: >-
   after opening any new PR. DO NOT USE FOR: dismissing reviews, force-merging,
   or PRs you did not author (unless explicitly asked).
 license: MIT
-compatibility: Requires gh CLI authenticated against the target org, plus jq. Repo-agnostic; uses the lint/typecheck/test commands declared in the repo's AGENTS.md or package manifest.
+compatibility: Requires bash (arrays, string comparison) plus coreutils (date, seq, sleep), gh CLI authenticated against the target org, and jq. Snippets are not POSIX-portable; on Windows, run from WSL or Git Bash. Repo-agnostic; uses the lint/typecheck/test commands declared in the repo's AGENTS.md or package manifest.
 metadata:
   author: jamesconsultingllc
   version: "1.0"
@@ -64,15 +64,17 @@ gh pr view "$PR" --json number,state,headRefName,url \
 
 If `state != "OPEN"`, stop and report. Do not iterate on closed/merged PRs.
 
-### Step 1: Request Copilot review
+### Step 1: Request Copilot review (conceptual)
 
-> Note: this single call also seeds the baseline timestamp used in Step 2.
-> When following the scripted variant, the `gh pr edit ... --add-reviewer`
-> line inside Step 2's loop **replaces** this step rather than running in
-> addition to it — do not double-request.
+The skill always re-requests Copilot at the start of every loop iteration —
+re-adding a reviewer who has already reviewed re-requests them on the
+latest commit. **The actual `gh pr edit ... --add-reviewer` call lives in
+Step 2's script**, paired with the baseline timestamp it depends on. Do
+not run `gh pr edit ... --add-reviewer` separately here — that would
+double-request and produce duplicate notifications.
 
-Always re-request, even if you previously did so — re-adding a reviewer who
-has already reviewed re-requests them on the latest commit.
+If you only need a one-shot manual request (no polling), the standalone
+command is:
 
 ```bash
 gh pr edit "$PR" --add-reviewer copilot-pull-request-reviewer
@@ -164,7 +166,7 @@ while : ; do
             nodes {
               id isResolved path line
               comments(first:100) {
-                pageInfo { hasNextPage }
+                pageInfo { hasNextPage endCursor }
                 nodes { author { login } body createdAt }
               }
             }
@@ -179,10 +181,33 @@ while : ; do
 done
 ```
 
-If any thread reports `comments.pageInfo.hasNextPage == true`, paginate that
-thread's comments separately (`pullRequest.reviewThread(id:...)`) before
+If any thread reports `comments.pageInfo.hasNextPage == true`, paginate
+that thread's comments with the explicit per-thread query below before
 deciding how to address it — the most recent and most relevant comment is
 often at the end of a long discussion.
+
+```bash
+THREAD_ID=<id from the listing above>
+ccursor=""
+while : ; do
+  if [ -z "$ccursor" ]; then cargs=(); else cargs=(-F after="$ccursor"); fi
+  cpage=$(gh api graphql "${cargs[@]}" \
+    -f query='query($id:ID!, $after:String) {
+      node(id:$id) {
+        ... on PullRequestReviewThread {
+          comments(first:100, after:$after) {
+            pageInfo { hasNextPage endCursor }
+            nodes { author { login } body createdAt }
+          }
+        }
+      }
+    }' -F id="$THREAD_ID")
+  echo "$cpage" | jq '.data.node.comments.nodes'
+  has=$(echo "$cpage" | jq -r '.data.node.comments.pageInfo.hasNextPage')
+  [ "$has" = "true" ] || break
+  ccursor=$(echo "$cpage" | jq -r '.data.node.comments.pageInfo.endCursor')
+done
+```
 
 ### Step 4: Address each unresolved thread
 
