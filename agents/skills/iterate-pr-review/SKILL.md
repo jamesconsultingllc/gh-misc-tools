@@ -85,9 +85,16 @@ silently no-op when the ID is repo-specific or stale (see AGENTS.md).
 
 ### Step 2: Poll for the review
 
-Fetch the server-side baseline timestamp **first**, then issue the single
-re-request, then poll the GraphQL `reviews` and `reviewThreads` fields
-every 30s. Break when:
+First, **pre-check unresolved threads**: if any `reviewThread` has
+`isResolved == false` (or pagination indicates more threads exist past the
+first 100), skip the re-request entirely and jump to Step 3 to address
+what's already open. Re-requesting Copilot mid-round just produces
+overlapping feedback on code we're about to change anyway.
+
+Only when the PR is currently clean (`unresolved == 0`, `hasNextPage ==
+false`): fetch the server-side baseline timestamp **first**, then issue the
+single re-request, then poll the GraphQL `reviews` and `reviewThreads`
+fields every 30s. Break when:
 
 - the most recent review **by the Copilot reviewer** has
   `submittedAt > baseline`, **or**
@@ -102,26 +109,56 @@ every 30s. Break when:
 
 ```bash
 COPILOT_LOGIN=copilot-pull-request-reviewer
-# 1. Capture the server-provided baseline FIRST. Fetching updatedAt before
-#    the re-request avoids the race where Copilot's review submission lands
-#    between the request and the baseline fetch (which would push updatedAt
-#    >= submittedAt and make the loop miss the new review). Server-provided
-#    timestamps also dodge local clock skew.
-BEFORE=$(gh api graphql -f query='query($owner:String!,$repo:String!,$pr:Int!) {
+# 1. Pre-check unresolved threads. If the PR is mid-round (unresolved > 0)
+#    we already have feedback to address — skip the re-request entirely and
+#    jump straight to Step 3. Re-requesting Copilot on a non-clean PR just
+#    spams notifications and produces overlapping feedback on code we're
+#    about to change anyway. Use a fully paginated read so we don't miss
+#    unresolved threads past the first 100 on large PRs (Step 3's loop is
+#    the canonical paginator; a single first:100 page is enough as a gate
+#    here because hasNextPage==true already means "don't re-request").
+precheck=$(gh api graphql -f query='query($owner:String!,$repo:String!,$pr:Int!) {
     repository(owner:$owner, name:$repo) {
-      pullRequest(number:$pr) { updatedAt }
+      pullRequest(number:$pr) {
+        reviewThreads(first:100) {
+          pageInfo { hasNextPage }
+          nodes { isResolved }
+        }
+      }
     }
-  }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR" \
-  | jq -r '.data.repository.pullRequest.updatedAt')
-# 2. Issue exactly one re-request.
-gh pr edit "$PR" --add-reviewer "$COPILOT_LOGIN"
-# 3. Poll.
+  }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR")
+open_threads=$(echo "$precheck" | jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved==false)] | length')
+more_threads=$(echo "$precheck" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage')
+if [ "$open_threads" -gt 0 ] || [ "$more_threads" = "true" ]; then
+  echo "unresolved threads exist (open=$open_threads more=$more_threads); skipping re-request, going to Step 3"
+  # Skip the rest of Step 2; address what's already there first.
+else
+  # 2. Capture the server-provided baseline FIRST. Fetching updatedAt before
+  #    the re-request avoids the race where Copilot's review submission lands
+  #    between the request and the baseline fetch (which would push updatedAt
+  #    >= submittedAt and make the loop miss the new review). Server-provided
+  #    timestamps also dodge local clock skew.
+  BEFORE=$(gh api graphql -f query='query($owner:String!,$repo:String!,$pr:Int!) {
+      repository(owner:$owner, name:$repo) {
+        pullRequest(number:$pr) { updatedAt }
+      }
+    }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR" \
+    | jq -r '.data.repository.pullRequest.updatedAt')
+  # 3. Issue exactly one re-request.
+  gh pr edit "$PR" --add-reviewer "$COPILOT_LOGIN"
+fi
+# 4. Poll. (Skipped naturally when we jumped to Step 3 above — wrap this in
+#    `if [ "$open_threads" -eq 0 ] && [ "$more_threads" != "true" ]; then`
+#    in your runner script, or just `break` out of Step 2 above.)
 for i in $(seq 1 30); do
   sleep 30
   out=$(gh api graphql -f query='query($owner:String!,$repo:String!,$pr:Int!) {
     repository(owner:$owner, name:$repo) {
       pullRequest(number:$pr) {
-        reviews(last:20) { nodes { author { login } state submittedAt } }
+        # last:100 is the GraphQL max. last:20 risked missing the most
+        # recent Copilot review on busy PRs where >20 review events sat
+        # between baseline and the new submission.
+        reviews(last:100) { nodes { author { login } state submittedAt } }
         reviewThreads(first:100) {
           pageInfo { hasNextPage }
           nodes { isResolved }
