@@ -86,15 +86,22 @@ silently no-op when the ID is repo-specific or stale (see AGENTS.md).
 ### Step 2: Poll for the review
 
 First, **pre-check unresolved threads**: if any `reviewThread` has
-`isResolved == false` (or pagination indicates more threads exist past the
-first 100), skip the re-request entirely and jump to Step 3 to address
-what's already open. Re-requesting Copilot mid-round just produces
+`isResolved == false`, skip the re-request entirely and jump to Step 3 to
+address what's already open. Re-requesting Copilot mid-round just produces
 overlapping feedback on code we're about to change anyway.
 
-Only when the PR is currently clean (`unresolved == 0`, `hasNextPage ==
-false`): fetch the server-side baseline timestamp **first**, then issue the
-single re-request, then poll the GraphQL `reviews` and `reviewThreads`
-fields every 30s. Break when:
+The pre-check **must** count unresolved threads across every page (same
+pagination loop as Step 3). Earlier versions of this skill skipped the
+re-request whenever `pageInfo.hasNextPage == true` on the first page, but
+`hasNextPage` only signals pagination — on a PR with >100 threads where
+every thread is already resolved, that heuristic would block the
+re-request forever. Only `unresolved > 0` (after a complete paginated
+read) should suppress the re-request.
+
+Only when the PR is currently clean (`unresolved == 0` across all pages):
+fetch the server-side baseline timestamp **first**, then issue the single
+re-request, then poll the GraphQL `reviews` and `reviewThreads` fields
+every 30s. Break when:
 
 - the most recent review **by the Copilot reviewer** has
   `submittedAt > baseline`, **or**
@@ -109,28 +116,37 @@ fields every 30s. Break when:
 
 ```bash
 COPILOT_LOGIN=copilot-pull-request-reviewer
-# 1. Pre-check unresolved threads. If the PR is mid-round (unresolved > 0)
-#    we already have feedback to address — skip the re-request entirely and
-#    jump straight to Step 3. Re-requesting Copilot on a non-clean PR just
-#    spams notifications and produces overlapping feedback on code we're
-#    about to change anyway. Use a fully paginated read so we don't miss
-#    unresolved threads past the first 100 on large PRs (Step 3's loop is
-#    the canonical paginator; a single first:100 page is enough as a gate
-#    here because hasNextPage==true already means "don't re-request").
-precheck=$(gh api graphql -f query='query($owner:String!,$repo:String!,$pr:Int!) {
-    repository(owner:$owner, name:$repo) {
-      pullRequest(number:$pr) {
-        reviewThreads(first:100) {
-          pageInfo { hasNextPage }
-          nodes { isResolved }
+# 1. Pre-check unresolved threads with a FULLY PAGINATED count. If the PR
+#    is mid-round (open_threads > 0) we already have feedback to address —
+#    skip the re-request entirely and jump straight to Step 3.
+#    Re-requesting Copilot on a non-clean PR just spams notifications and
+#    produces overlapping feedback on code we're about to change anyway.
+#    Do NOT gate on hasNextPage — that only means ">100 threads" and would
+#    block the re-request forever on large PRs whose threads are all
+#    resolved. Only the unresolved count (across every page) decides.
+open_threads=0
+pc_cursor=""
+while : ; do
+  if [ -z "$pc_cursor" ]; then pc_args=(); else pc_args=(-F after="$pc_cursor"); fi
+  pc_page=$(gh api graphql "${pc_args[@]}" \
+    -f query='query($owner:String!,$repo:String!,$pr:Int!,$after:String) {
+      repository(owner:$owner, name:$repo) {
+        pullRequest(number:$pr) {
+          reviewThreads(first:100, after:$after) {
+            pageInfo { hasNextPage endCursor }
+            nodes { isResolved }
+          }
         }
       }
-    }
-  }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR")
-open_threads=$(echo "$precheck" | jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved==false)] | length')
-more_threads=$(echo "$precheck" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage')
-if [ "$open_threads" -gt 0 ] || [ "$more_threads" = "true" ]; then
-  echo "unresolved threads exist (open=$open_threads more=$more_threads); skipping re-request, going to Step 3"
+    }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR")
+  page_open=$(echo "$pc_page" | jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved==false)] | length')
+  open_threads=$(( open_threads + page_open ))
+  pc_has=$(echo "$pc_page" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage')
+  [ "$pc_has" = "true" ] || break
+  pc_cursor=$(echo "$pc_page" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor')
+done
+if [ "$open_threads" -gt 0 ]; then
+  echo "unresolved threads exist (open=$open_threads); skipping re-request, going to Step 3"
   # Stop Step 2 here. The poll below is intentionally inside the `else`
   # branch so a copy/paste run of this whole block does the right thing
   # without needing an outer wrapper. In a function, replace this `:` with
@@ -190,10 +206,12 @@ fi
 
 If the loop exits with no new Copilot review and `unres == 0` after ~15
 minutes, run Step 3's fully paginated fetch before declaring the PR clean —
-the in-loop unresolved count only inspects the first 100 threads, so on
-large PRs (`hasNextPage == true`) `unres == 0` is a lower bound and an
-unresolved thread could still exist past the first page. Only treat the PR
-as cleared if the full paginated fetch also returns zero unresolved threads.
+the in-loop unresolved count inside the 30s polling loop only inspects the
+first 100 threads (the pre-check above does paginate, but the poll body
+below does not, for cost reasons), so on large PRs (`hasNextPage == true`)
+`unres == 0` is a lower bound and an unresolved thread could still exist
+past the first page. Only treat the PR as cleared if the full paginated
+fetch also returns zero unresolved threads.
 
 ### Step 3: Fetch every unresolved thread
 
