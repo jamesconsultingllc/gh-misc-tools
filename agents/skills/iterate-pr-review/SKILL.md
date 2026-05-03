@@ -85,9 +85,9 @@ silently no-op when the ID is repo-specific or stale (see AGENTS.md).
 
 ### Step 2: Poll for the review
 
-Capture a baseline timestamp **immediately before** the single Copilot
-re-request, then poll the GraphQL `reviews` and `reviewThreads` fields every
-30s. Break when:
+Fetch the server-side baseline timestamp **first**, then issue the single
+re-request, then poll the GraphQL `reviews` and `reviewThreads` fields
+every 30s. Break when:
 
 - the most recent review **by the Copilot reviewer** has
   `submittedAt > baseline`, **or**
@@ -102,17 +102,20 @@ re-request, then poll the GraphQL `reviews` and `reviewThreads` fields every
 
 ```bash
 COPILOT_LOGIN=copilot-pull-request-reviewer
-# Use a server-provided timestamp as the baseline so local clock skew
-# (common in CI/containers) cannot falsely break the loop. updatedAt is
-# bumped on every reviewer change, so capturing it after the request gives
-# us a stable "anything strictly after this is genuinely newer" anchor.
-gh pr edit "$PR" --add-reviewer "$COPILOT_LOGIN"
+# 1. Capture the server-provided baseline FIRST. Fetching updatedAt before
+#    the re-request avoids the race where Copilot's review submission lands
+#    between the request and the baseline fetch (which would push updatedAt
+#    >= submittedAt and make the loop miss the new review). Server-provided
+#    timestamps also dodge local clock skew.
 BEFORE=$(gh api graphql -f query='query($owner:String!,$repo:String!,$pr:Int!) {
     repository(owner:$owner, name:$repo) {
       pullRequest(number:$pr) { updatedAt }
     }
   }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR" \
   | jq -r '.data.repository.pullRequest.updatedAt')
+# 2. Issue exactly one re-request.
+gh pr edit "$PR" --add-reviewer "$COPILOT_LOGIN"
+# 3. Poll.
 for i in $(seq 1 30); do
   sleep 30
   out=$(gh api graphql -f query='query($owner:String!,$repo:String!,$pr:Int!) {
