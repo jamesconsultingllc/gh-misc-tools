@@ -1,0 +1,231 @@
+---
+name: iterate-pr-review
+description: >-
+  Drive a pull request through the automated Copilot review loop until it has
+  zero unresolved review threads. Requests Copilot review, polls for new
+  comments, addresses each one (searching the whole codebase for the same
+  pattern), runs the repo's lint/typecheck/test suite, commits, pushes,
+  resolves addressed threads, re-requests review, and repeats. Stops only when
+  a fresh review returns with no new comments and all threads are resolved.
+  USE FOR: "iterate PR review", "drive PR review to clean", "address Copilot
+  comments", "loop on PR <#>", "watch PR for comments and address them", or
+  after opening any new PR. DO NOT USE FOR: dismissing reviews, force-merging,
+  or PRs you did not author (unless explicitly asked).
+license: MIT
+compatibility: Requires gh CLI authenticated against the target org, plus jq. Repo-agnostic; uses the lint/typecheck/test commands declared in the repo's AGENTS.md or package manifest.
+metadata:
+  author: jamesconsultingllc
+  version: "1.0"
+  source: agents/templates/_shared/AGENTS.md § Pull Request Review Workflow
+---
+
+# Iterate PR Review
+
+Codifies the **Pull Request Review Workflow** from the shared
+[AGENTS.md](../../templates/_shared/AGENTS.md) so an agent runs it
+autonomously on every PR without being reminded.
+
+## When to Use
+
+- Immediately after `gh pr create` on any PR you opened.
+- When the user says "watch for comments", "address comments", "iterate",
+  "drive review to clean", or names a PR number to work on.
+- After pushing any commit to a PR branch (the loop's tail steps still apply).
+
+**Do not stop after one round.** Stop only when both of these are true on the
+latest review:
+
+1. The latest Copilot review has **zero new inline comments** since your last push.
+2. The PR's `reviewThreads` GraphQL query returns **zero `isResolved == false`**
+   threads.
+
+## Inputs
+
+- `PR` — the pull request number (required).
+- `OWNER`, `REPO` — default to the current `gh` repo context
+  (`gh repo view --json owner,name -q '"\(.owner.login)/\(.name)"'`).
+
+## Procedure
+
+### Step 0: Confirm the PR exists and is open
+
+```bash
+gh pr view "$PR" --json number,state,headRefName,url \
+  -q '"PR#\(.number) \(.state) \(.headRefName) \(.url)"'
+```
+
+If `state != "OPEN"`, stop and report. Do not iterate on closed/merged PRs.
+
+### Step 1: Request Copilot review
+
+Always re-request, even if you previously did so — re-adding a reviewer who
+has already reviewed re-requests them on the latest commit.
+
+```bash
+gh pr edit "$PR" --add-reviewer copilot-pull-request-reviewer
+```
+
+Avoid hardcoded bot node IDs in GraphQL `requestReviews` mutations — those
+silently no-op when the ID is repo-specific or stale (see AGENTS.md).
+
+### Step 2: Poll for the review
+
+Capture a baseline timestamp before requesting, then poll the GraphQL
+`reviews` and `reviewThreads` fields every 30s. Break when:
+
+- `reviews[-1].submittedAt > baseline`, **or**
+- `reviewThreads` contains at least one `isResolved == false` node newer than
+  baseline.
+
+```bash
+BEFORE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+gh pr edit "$PR" --add-reviewer copilot-pull-request-reviewer
+for i in $(seq 1 30); do
+  sleep 30
+  out=$(gh api graphql -f query='query {
+    repository(owner:"'"$OWNER"'", name:"'"$REPO"'") {
+      pullRequest(number: '"$PR"') {
+        reviews(last:3) { nodes { author { login } state submittedAt } }
+        reviewThreads(first:50) { nodes { isResolved } }
+      }
+    }
+  }')
+  latest=$(echo "$out" | jq -r '.data.repository.pullRequest.reviews.nodes[-1].submittedAt // "none"')
+  unres=$(echo "$out"  | jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved==false)] | length')
+  echo "[$i $(date +%T)] latest=$latest unresolved=$unres"
+  if [ "$latest" \> "$BEFORE" ] || [ "$unres" -gt 0 ]; then break; fi
+done
+```
+
+If the loop exits with `latest <= BEFORE` **and** `unres == 0` after ~15
+minutes, treat the PR as cleared (Copilot already approved/no comments).
+
+### Step 3: Fetch every unresolved thread
+
+```bash
+gh api graphql -f query='query {
+  repository(owner:"'"$OWNER"'", name:"'"$REPO"'") {
+    pullRequest(number: '"$PR"') {
+      reviewThreads(first:50) {
+        nodes {
+          id
+          isResolved
+          path
+          line
+          comments(first:10) {
+            nodes { author { login } body createdAt }
+          }
+        }
+      }
+    }
+  }
+}' | jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved==false)]'
+```
+
+### Step 4: Address each unresolved thread
+
+For every thread:
+
+1. **Read the comment** carefully — note path, line, author, body.
+2. **If the comment is a hallucination** (claims something not actually in the
+   code), verify by reading the file at the cited line. If confirmed false,
+   reply with a short factual rebuttal that quotes the actual code, then
+   resolve. Do **not** silently resolve a hallucinated comment without a
+   reply — leaving a record protects future reviews.
+3. **If the comment is valid**:
+   - Apply the requested fix.
+   - **Search the codebase for the same pattern** (`grep` / repo-wide search)
+     and fix every occurrence, not only the flagged line.
+   - If a comment conflicts with an existing repo rule (linter, type checker,
+     architecture test), reply citing the rule by file path and rule name,
+     then resolve. Do not change code to violate an existing rule.
+4. **If the comment is a style/preference matter you disagree with**: reply
+   with a short justification (linking to the relevant convention in the
+   repo's AGENTS.md) and resolve. Do not dismiss the review to silence it.
+
+### Step 5: Validate locally before pushing
+
+Run the repo's full check suite as declared in its AGENTS.md / package
+manifest. Examples:
+
+- Node: `npm run lint && npm run typecheck && npm run test:ci`
+- .NET: `dotnet format --verify-no-changes && dotnet build -warnaserror && dotnet test`
+- Python: `ruff check . && mypy . && pytest -q`
+
+Do not push if any of these fail. Fix the failure first.
+
+### Step 6: Commit and push
+
+Follow repo commit conventions:
+
+- Conventional Commits prefix (`fix:`, `feat:`, `docs:`, `chore:`, `test:`, …).
+- Use the `Co-authored-by:` trailer **only** when the repo's AGENTS.md
+  requires it. Some repos in this org explicitly forbid Copilot co-author
+  trailers — check before adding one.
+- Reference the review batch when relevant, e.g.
+  `fix(testimonials): address Copilot round 2 (a11y, alt text)`.
+
+```bash
+git add -A
+git commit -m "fix(<scope>): address Copilot round <N> (<short summary>)"
+git push
+```
+
+### Step 7: Resolve every addressed thread
+
+For each thread fixed by the commit you just pushed, mark it resolved:
+
+```bash
+gh api graphql -f query='mutation { resolveReviewThread(input:{threadId:"<THREAD_ID>"}) { thread { isResolved } } }'
+```
+
+Never resolve a thread you did not actually address. If you replied with a
+rule citation or rebuttal, that counts as addressing the thread.
+
+### Step 8: Re-request Copilot review
+
+```bash
+gh pr edit "$PR" --add-reviewer copilot-pull-request-reviewer
+```
+
+### Step 9: Loop
+
+Return to Step 2 with a fresh baseline timestamp. Continue until the latest
+review yields zero new comments **and** the unresolved-thread count is zero.
+
+### Step 10: Report
+
+Report the final status to the user with:
+
+- PR URL.
+- Total review rounds executed.
+- Brief one-line summary of what each round addressed.
+- Final state: lint/typecheck/test counts, build status if rebuilt.
+
+## Stop conditions
+
+- ✅ Latest Copilot review has no new inline comments AND `unresolved == 0`.
+- ⚠️  CI fails on the PR after a push — stop and surface the failure to the
+    user before iterating further.
+- ⚠️  Copilot returns the same comment three rounds in a row despite being
+    addressed — stop and ask the user how to proceed (likely false positive
+    that needs a reply rather than a code change).
+- ⛔ PR was closed or merged externally — stop, report.
+
+## Anti-patterns (do not do)
+
+- ❌ Skipping the `--add-reviewer` step after `gh pr create` — Copilot is not
+   auto-assigned in this org.
+- ❌ Resolving threads without addressing them.
+- ❌ Dismissing reviews (`gh pr review --dismiss`) to bypass feedback.
+- ❌ Editing only the flagged line when the same pattern exists elsewhere.
+- ❌ Adding a `Co-authored-by: Copilot <...>` trailer in repos whose AGENTS.md
+   forbids it.
+- ❌ Hardcoding bot node IDs in `requestReviews` GraphQL mutations.
+- ❌ Stopping after one round without confirming a clean follow-up review.
+
+## See also
+
+- [Shared AGENTS.md → Pull Request Review Workflow](../../templates/_shared/AGENTS.md)
+- The target repo's own `AGENTS.md` for repo-specific lint/test commands and
+  commit-trailer policy.
