@@ -133,9 +133,11 @@ done
 ```
 
 If the loop exits with no new Copilot review and `unres == 0` after ~15
-minutes, treat the PR as cleared (Copilot already approved/no comments).
-On very large PRs (>100 threads), Step 3's paginated fetch is the source of
-truth for the unresolved count; the polling number above is a lower bound.
+minutes, run Step 3's fully paginated fetch before declaring the PR clean —
+the in-loop unresolved count only inspects the first 100 threads, so on
+large PRs (`hasNextPage == true`) `unres == 0` is a lower bound and an
+unresolved thread could still exist past the first page. Only treat the PR
+as cleared if the full paginated fetch also returns zero unresolved threads.
 
 ### Step 3: Fetch every unresolved thread
 
