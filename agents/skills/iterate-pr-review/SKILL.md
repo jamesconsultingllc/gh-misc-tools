@@ -124,14 +124,18 @@ for i in $(seq 1 30); do
   more=$(echo  "$out" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage')
   echo "[$i $(date +%T)] latest=${latest:-none} unresolved=$unres hasNextPage=$more"
   if [ -n "$latest" ] && [ "$latest" \> "$BEFORE" ]; then break; fi
-  if [ "$unres" -gt 0 ] || [ "$more" = "true" ]; then break; fi
+  if [ "$unres" -gt 0 ]; then break; fi
+  # hasNextPage only means there are >100 threads on the PR; it does NOT imply
+  # any unresolved threads. Don't break on it — just note that the unres count
+  # is incomplete and let Step 3 do the full paginated read once we do break.
+  [ "$more" = "true" ] && echo "  (note: >100 threads exist; unresolved count above is a lower bound)"
 done
 ```
 
-If `hasNextPage == true`, paginate Step 3 with `after:` cursors before
-trusting `unres`. If the loop exits with no new Copilot review and
-`unres == 0` after ~15 minutes, treat the PR as cleared (Copilot already
-approved/no comments).
+If the loop exits with no new Copilot review and `unres == 0` after ~15
+minutes, treat the PR as cleared (Copilot already approved/no comments).
+On very large PRs (>100 threads), Step 3's paginated fetch is the source of
+truth for the unresolved count; the polling number above is a lower bound.
 
 ### Step 3: Fetch every unresolved thread
 
