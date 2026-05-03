@@ -118,8 +118,16 @@ case "$cmd" in
             echo "error: skills directory not found at $skills_dir" >&2
             exit 1
         fi
-        find "$skills_dir" -mindepth 2 -maxdepth 2 -name SKILL.md -print0 \
-            | xargs -0 -I {} dirname {} | xargs -n1 basename | sort
+        skills=()
+        while IFS= read -r skill_path; do
+            skills+=("$(basename "$skill_path")")
+        done < <(find "$skills_dir" -mindepth 2 -maxdepth 2 -name SKILL.md \
+            -exec dirname {} \; | sort)
+        if [[ ${#skills[@]} -eq 0 ]]; then
+            echo "(no skills found under $skills_dir)"
+            exit 0
+        fi
+        printf '%s\n' "${skills[@]}"
         ;;
     help|-h|--help|"")
         usage

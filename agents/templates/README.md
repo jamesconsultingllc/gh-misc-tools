@@ -6,7 +6,7 @@ Scripts, shared content, and an AI agent skill for managing agent instruction te
 
 | Repo | Purpose | Template? |
 |------|---------|-----------|
-| [`misc-tools`](https://github.com/jamesconsultingllc/misc-tools) | This repo — scripts, shared master, skills | No |
+| [`gh-misc-tools`](https://github.com/jamesconsultingllc/gh-misc-tools) | This repo — gh CLI extension, scripts, shared master, skills | No |
 | [`template-client`](https://github.com/jamesconsultingllc/template-client) | TypeScript / React / MSAL | Yes |
 | [`template-server`](https://github.com/jamesconsultingllc/template-server) | C# / .NET / Azure Functions | Yes |
 | [`template-library`](https://github.com/jamesconsultingllc/template-library) | C# / NuGet class library | Yes |
@@ -77,7 +77,7 @@ gh misc-tools deploy-skill apply-agent-instructions -TargetRepoPath ~/repos/my-a
 gh misc-tools deploy-skill apply-agent-instructions -Agent copilot
 
 # Update the extension when new skills land
-gh extension upgrade misc-tools
+gh extension upgrade gh-misc-tools
 ```
 
 Writes to `.github/skills/`, `.claude/skills/`, and `.agents/skills/` by
@@ -107,7 +107,7 @@ cd agents\templates
 ```
 
 The script downloads files directly from the template repos on GitHub via `gh api`.
-No local template copies needed — just clone `misc-tools` and run.
+No local template copies needed — install the extension (`gh extension install jamesconsultingllc/gh-misc-tools`) or clone `gh-misc-tools` and run.
 
 ## Updating Shared Rules
 
