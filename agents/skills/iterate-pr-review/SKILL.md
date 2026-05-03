@@ -42,8 +42,16 @@ latest review:
 ## Inputs
 
 - `PR` — the pull request number (required).
-- `OWNER`, `REPO` — default to the current `gh` repo context
-  (`gh repo view --json owner,name -q '"\(.owner.login)/\(.name)"'`).
+- `OWNER`, `REPO` — default to the current `gh` repo context.
+
+Set these once at the start of the run; every subsequent step assumes they
+are exported in the shell:
+
+```bash
+PR=<pr-number>
+OWNER=$(gh repo view --json owner -q .owner.login)
+REPO=$(gh repo view --json name  -q .name)
+```
 
 ## Procedure
 
@@ -74,52 +82,72 @@ Capture a baseline timestamp before requesting, then poll the GraphQL
 `reviews` and `reviewThreads` fields every 30s. Break when:
 
 - `reviews[-1].submittedAt > baseline`, **or**
-- `reviewThreads` contains at least one `isResolved == false` node newer than
-  baseline.
+- `reviewThreads` contains at least one `isResolved == false` node.
+
+> Note: the unresolved check intentionally does not filter by timestamp.
+> GitHub does not expose a creation timestamp on the thread itself, only on
+> its comments, and any unresolved thread blocks merge regardless of age.
 
 ```bash
 BEFORE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 gh pr edit "$PR" --add-reviewer copilot-pull-request-reviewer
 for i in $(seq 1 30); do
   sleep 30
-  out=$(gh api graphql -f query='query {
-    repository(owner:"'"$OWNER"'", name:"'"$REPO"'") {
-      pullRequest(number: '"$PR"') {
+  out=$(gh api graphql -f query='query($owner:String!,$repo:String!,$pr:Int!) {
+    repository(owner:$owner, name:$repo) {
+      pullRequest(number:$pr) {
         reviews(last:3) { nodes { author { login } state submittedAt } }
-        reviewThreads(first:50) { nodes { isResolved } }
+        reviewThreads(first:100) {
+          pageInfo { hasNextPage }
+          nodes { isResolved }
+        }
       }
     }
-  }')
-  latest=$(echo "$out" | jq -r '.data.repository.pullRequest.reviews.nodes[-1].submittedAt // "none"')
-  unres=$(echo "$out"  | jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved==false)] | length')
-  echo "[$i $(date +%T)] latest=$latest unresolved=$unres"
-  if [ "$latest" \> "$BEFORE" ] || [ "$unres" -gt 0 ]; then break; fi
+  }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR")
+  # Default to empty string (not "none") so the lexicographic comparison below
+  # never accidentally evaluates true against a real ISO-8601 timestamp.
+  latest=$(echo "$out" | jq -r '.data.repository.pullRequest.reviews.nodes[-1].submittedAt // ""')
+  unres=$(echo "$out" | jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved==false)] | length')
+  more=$(echo  "$out" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage')
+  echo "[$i $(date +%T)] latest=${latest:-none} unresolved=$unres hasNextPage=$more"
+  if [ -n "$latest" ] && [ "$latest" \> "$BEFORE" ]; then break; fi
+  if [ "$unres" -gt 0 ] || [ "$more" = "true" ]; then break; fi
 done
 ```
 
-If the loop exits with `latest <= BEFORE` **and** `unres == 0` after ~15
-minutes, treat the PR as cleared (Copilot already approved/no comments).
+If `hasNextPage == true`, paginate Step 3 with `after:` cursors before
+trusting `unres`. If the loop exits with no new review and `unres == 0`
+after ~15 minutes, treat the PR as cleared (Copilot already approved/no
+comments).
 
 ### Step 3: Fetch every unresolved thread
 
+Use `first:100` (the GraphQL max) and follow `pageInfo.endCursor` until
+`hasNextPage` is false so large PRs are not silently truncated:
+
 ```bash
-gh api graphql -f query='query {
-  repository(owner:"'"$OWNER"'", name:"'"$REPO"'") {
-    pullRequest(number: '"$PR"') {
-      reviewThreads(first:50) {
-        nodes {
-          id
-          isResolved
-          path
-          line
-          comments(first:10) {
-            nodes { author { login } body createdAt }
+cursor=null
+while : ; do
+  page=$(gh api graphql -f query='query($owner:String!,$repo:String!,$pr:Int!,$after:String) {
+    repository(owner:$owner, name:$repo) {
+      pullRequest(number:$pr) {
+        reviewThreads(first:100, after:$after) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            id isResolved path line
+            comments(first:10) {
+              nodes { author { login } body createdAt }
+            }
           }
         }
       }
     }
-  }
-}' | jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved==false)]'
+  }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR" -F after="$cursor")
+  echo "$page" | jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved==false)]'
+  has=$(echo "$page" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage')
+  [ "$has" = "true" ] || break
+  cursor=$(echo "$page" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor')
+done
 ```
 
 ### Step 4: Address each unresolved thread
