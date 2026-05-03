@@ -24,9 +24,10 @@
     apply-agent-instructions skill instead.
 
 .PARAMETER TargetRepoPath
-    Optional absolute path to a target repository's working tree. When
-    omitted, the skill is installed globally under the user's home directory
-    (see DESCRIPTION).
+    Optional path to a target repository's working tree. May be absolute or
+    relative (relative paths are resolved against the current directory).
+    When omitted, the skill is installed globally under the user's home
+    directory (see DESCRIPTION).
 
 .PARAMETER SkillName
     Skill folder name under agents/skills/ in misc-tools (e.g. 'apply-agent-instructions').
@@ -95,10 +96,10 @@ if ($globalInstall) {
     Write-Host "Installing globally under $installBase" -ForegroundColor Cyan
 }
 else {
-    if (-not (Test-Path $TargetRepoPath)) {
-        throw "Target repo path not found: $TargetRepoPath"
+    if (-not (Test-Path -LiteralPath $TargetRepoPath -PathType Container)) {
+        throw "Target repo path is not an existing directory: $TargetRepoPath"
     }
-    $installBase = $TargetRepoPath
+    $installBase = (Resolve-Path -LiteralPath $TargetRepoPath).Path
     $rootsByAgent = @{
         copilot = '.github/skills'
         claude  = '.claude/skills'
