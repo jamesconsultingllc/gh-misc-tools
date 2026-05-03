@@ -102,8 +102,17 @@ re-request, then poll the GraphQL `reviews` and `reviewThreads` fields every
 
 ```bash
 COPILOT_LOGIN=copilot-pull-request-reviewer
-BEFORE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+# Use a server-provided timestamp as the baseline so local clock skew
+# (common in CI/containers) cannot falsely break the loop. updatedAt is
+# bumped on every reviewer change, so capturing it after the request gives
+# us a stable "anything strictly after this is genuinely newer" anchor.
 gh pr edit "$PR" --add-reviewer "$COPILOT_LOGIN"
+BEFORE=$(gh api graphql -f query='query($owner:String!,$repo:String!,$pr:Int!) {
+    repository(owner:$owner, name:$repo) {
+      pullRequest(number:$pr) { updatedAt }
+    }
+  }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR" \
+  | jq -r '.data.repository.pullRequest.updatedAt')
 for i in $(seq 1 30); do
   sleep 30
   out=$(gh api graphql -f query='query($owner:String!,$repo:String!,$pr:Int!) {
@@ -269,11 +278,12 @@ gh api graphql -f query='mutation { resolveReviewThread(input:{threadId:"<THREAD
 Never resolve a thread you did not actually address. If you replied with a
 rule citation or rebuttal, that counts as addressing the thread.
 
-### Step 8: Re-request Copilot review
+### Step 8: (No-op) — Step 2 owns the next re-request
 
-```bash
-gh pr edit "$PR" --add-reviewer copilot-pull-request-reviewer
-```
+Do **not** call `gh pr edit ... --add-reviewer` here. The next loop
+iteration's Step 2 captures a fresh baseline and issues exactly one
+re-request paired with that baseline. Calling it here would duplicate the
+request and produce duplicate notifications.
 
 ### Step 9: Loop
 
