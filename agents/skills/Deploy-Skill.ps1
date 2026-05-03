@@ -1,26 +1,39 @@
 <#
 .SYNOPSIS
-    Deploys an agent skill from misc-tools into a target repository.
+    Deploys an agent skill from misc-tools either globally (per-user) or into
+    a specific repository.
 
 .DESCRIPTION
     Pulls a skill (SKILL.md + references/) from jamesconsultingllc/misc-tools
-    via the GitHub API and writes it into the target repo so local agents
-    (Copilot, Claude) can discover it.
+    via the GitHub API and writes it where local agents (Copilot, Claude) can
+    discover it.
+
+    When -TargetRepoPath is omitted, the skill is installed globally under the
+    user's home directory:
+        ~/.copilot/skills/<SkillName>/
+        ~/.claude/skills/<SkillName>/
+        ~/.agents/skills/<SkillName>/
+
+    When -TargetRepoPath is supplied, the skill is installed into that repo:
+        <repo>/.github/skills/<SkillName>/   (copilot)
+        <repo>/.claude/skills/<SkillName>/   (claude)
+        <repo>/.agents/skills/<SkillName>/   (neutral)
 
     Skill files are upstream-owned tooling, so this overwrites by design.
     For AGENTS.md content (which has repo-specific customizations), use the
     apply-agent-instructions skill instead.
 
 .PARAMETER TargetRepoPath
-    Absolute path to the target repository's working tree. Defaults to the
-    current working directory when not specified.
+    Optional absolute path to a target repository's working tree. When
+    omitted, the skill is installed globally under the user's home directory
+    (see DESCRIPTION).
 
 .PARAMETER SkillName
     Skill folder name under agents/skills/ in misc-tools (e.g. 'apply-agent-instructions').
 
 .PARAMETER Agent
     Which agent convention(s) to deploy under. One of: copilot, claude, neutral, all.
-    Defaults to 'all' (writes to .github/skills/, .claude/skills/, and .agents/skills/).
+    Defaults to 'all'.
 
 .PARAMETER SourceOwner
     GitHub org/user hosting misc-tools. Defaults to 'jamesconsultingllc'.
@@ -33,17 +46,19 @@
 
 .EXAMPLE
     ./Deploy-Skill.ps1 -SkillName iterate-pr-review
-    # Installs into the current directory (PWD) under all three agent roots.
+    # Global install: ~/.copilot/skills/iterate-pr-review, etc.
+
+.EXAMPLE
+    ./Deploy-Skill.ps1 -SkillName iterate-pr-review -Agent copilot
+    # Global install, copilot only: ~/.copilot/skills/iterate-pr-review
 
 .EXAMPLE
     ./Deploy-Skill.ps1 -TargetRepoPath E:\rajfinancial -SkillName apply-agent-instructions
-
-.EXAMPLE
-    ./Deploy-Skill.ps1 -TargetRepoPath E:\rajfinancial -SkillName apply-agent-instructions -Agent copilot
+    # Repo-local install under E:\rajfinancial\.github\skills\..., etc.
 #>
 [CmdletBinding()]
 param(
-    [string]$TargetRepoPath = (Get-Location).Path,
+    [string]$TargetRepoPath,
 
     [Parameter(Mandatory)]
     [string]$SkillName,
@@ -62,16 +77,41 @@ if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
     throw "GitHub CLI 'gh' is required. Install from https://cli.github.com/"
 }
 
-if (-not (Test-Path $TargetRepoPath)) {
-    throw "Target repo path not found: $TargetRepoPath"
+# Decide install mode: global (under $HOME) when no -TargetRepoPath was
+# supplied, otherwise repo-local under the target repo's working tree.
+$globalInstall = -not $PSBoundParameters.ContainsKey('TargetRepoPath')
+
+if ($globalInstall) {
+    $homeDir = if ($env:HOME) { $env:HOME } else { $env:USERPROFILE }
+    if (-not $homeDir) {
+        throw "Could not resolve user home directory (HOME / USERPROFILE not set)."
+    }
+    $installBase = $homeDir
+    $rootsByAgent = @{
+        copilot = '.copilot/skills'
+        claude  = '.claude/skills'
+        neutral = '.agents/skills'
+    }
+    Write-Host "Installing globally under $installBase" -ForegroundColor Cyan
+}
+else {
+    if (-not (Test-Path $TargetRepoPath)) {
+        throw "Target repo path not found: $TargetRepoPath"
+    }
+    $installBase = $TargetRepoPath
+    $rootsByAgent = @{
+        copilot = '.github/skills'
+        claude  = '.claude/skills'
+        neutral = '.agents/skills'
+    }
+    Write-Host "Installing into repo $installBase" -ForegroundColor Cyan
 }
 
-# Resolve which destination roots to write to.
 $destRoots = switch ($Agent) {
-    'copilot' { @('.github/skills') }
-    'claude'  { @('.claude/skills') }
-    'neutral' { @('.agents/skills') }
-    'all'     { @('.github/skills', '.claude/skills', '.agents/skills') }
+    'copilot' { @($rootsByAgent.copilot) }
+    'claude'  { @($rootsByAgent.claude) }
+    'neutral' { @($rootsByAgent.neutral) }
+    'all'     { @($rootsByAgent.copilot, $rootsByAgent.claude, $rootsByAgent.neutral) }
 }
 
 $skillSourcePath = "agents/skills/$SkillName"
@@ -103,7 +143,7 @@ if ($files.Count -eq 0) {
 Write-Host "Found $($files.Count) file(s)." -ForegroundColor Green
 
 foreach ($root in $destRoots) {
-    $skillRoot = Join-Path $TargetRepoPath (Join-Path $root $SkillName)
+    $skillRoot = Join-Path $installBase (Join-Path $root $SkillName)
     Write-Host ""
     Write-Host "Deploying to $skillRoot" -ForegroundColor Cyan
 
@@ -125,4 +165,9 @@ foreach ($root in $destRoots) {
 
 Write-Host ""
 Write-Host "Done. Skill '$SkillName' deployed." -ForegroundColor Green
-Write-Host "Commit the new files in the target repo to make the skill available to agents." -ForegroundColor Yellow
+if ($globalInstall) {
+    Write-Host "Skill is now available to agents that load from your home directory." -ForegroundColor Yellow
+}
+else {
+    Write-Host "Commit the new files in the target repo to make the skill available to agents." -ForegroundColor Yellow
+}
