@@ -299,12 +299,17 @@ All code must follow **OWASP WSTG v4.2** and address **OWASP Top 10:2025**.
 
 ### The Loop
 
-1. **Open the PR** — Push the branch, open the pull request, and **immediately request a Copilot review** on it.
+1. **Open the PR** — Push the branch, open the pull request, and **immediately request a Copilot review** on it using the GitHub CLI:
+
+   ```bash
+   gh pr edit <PR#> --add-reviewer copilot-pull-request-reviewer
+   ```
+
 2. **Watch for comments** — Monitor the PR for Copilot review comments as they arrive.
 3. **Address every comment** — For each comment, either:
    - **Fix it** — Make the code change, push, and **resolve the conversation**, or
    - **Justify it** — Reply with a clear, specific reason the comment does not apply (link to existing analyzer rules, architecture tests, OWASP guidance, or the relevant section of `AGENTS.md` / `src/AGENTS.md` when applicable), then **resolve the conversation**.
-4. **Re-request Copilot review** — After pushing fixes (or justifying-and-resolving), **re-request a Copilot review** on the PR.
+4. **Re-request Copilot review** — After pushing fixes (or justifying-and-resolving), **re-request a Copilot review** on the PR (run the same `gh pr edit <PR#> --add-reviewer copilot-pull-request-reviewer` command again).
 5. **Iterate** — Repeat steps 2–4 until a Copilot re-review returns **zero new comments**. That clean re-review is the **merge gate**.
 
 ### Rules
