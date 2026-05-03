@@ -59,14 +59,9 @@
 #>
 [CmdletBinding()]
 param(
-    # SkillName is Position 0 so `./Deploy-Skill.ps1 iterate-pr-review` works
-    # under the (now-default) global install path. TargetRepoPath is named-
-    # only — passing it positionally would re-introduce the ambiguity that
-    # made `./Deploy-Skill.ps1 <name>` previously bind to TargetRepoPath.
     [Parameter(Mandatory, Position = 0)]
     [string]$SkillName,
 
-    [Parameter(Position = 1)]
     [string]$TargetRepoPath,
 
     [ValidateSet('copilot', 'claude', 'neutral', 'all')]
