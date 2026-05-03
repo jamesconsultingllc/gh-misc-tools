@@ -78,14 +78,22 @@ if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
     throw "GitHub CLI 'gh' is required. Install from https://cli.github.com/"
 }
 
-# Decide install mode: global (under $HOME) when no -TargetRepoPath was
-# supplied, otherwise repo-local under the target repo's working tree.
-$globalInstall = -not $PSBoundParameters.ContainsKey('TargetRepoPath')
+# Treat null/empty -TargetRepoPath as if it were not supplied, so callers
+# splatting from environments where the value may be empty still get the
+# expected global-install behavior.
+$globalInstall = -not $PSBoundParameters.ContainsKey('TargetRepoPath') -or
+                 [string]::IsNullOrWhiteSpace($TargetRepoPath)
 
 if ($globalInstall) {
-    $homeDir = if ($env:HOME) { $env:HOME } else { $env:USERPROFILE }
-    if (-not $homeDir) {
-        throw "Could not resolve user home directory (HOME / USERPROFILE not set)."
+    $homeDir = $HOME
+    if ([string]::IsNullOrWhiteSpace($homeDir)) {
+        $homeDir = [Environment]::GetFolderPath('UserProfile')
+    }
+    if ([string]::IsNullOrWhiteSpace($homeDir)) {
+        $homeDir = if ($env:HOME) { $env:HOME } else { $env:USERPROFILE }
+    }
+    if ([string]::IsNullOrWhiteSpace($homeDir)) {
+        throw "Could not resolve user home directory."
     }
     $installBase = $homeDir
     $rootsByAgent = @{
