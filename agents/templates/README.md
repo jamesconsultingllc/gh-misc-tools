@@ -23,7 +23,7 @@ src/AGENTS.md                      ← Stack-specific rules (closest file wins)
 ## This Repo Structure
 
 ```
-misc-tools/
+gh-misc-tools/
 └── agents/
     ├── templates/
     │   ├── _shared/AGENTS.md          # Master shared instructions (single source of truth)

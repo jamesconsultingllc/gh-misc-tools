@@ -84,13 +84,23 @@ case "$cmd" in
     deploy-all)
         require_pwsh
         skills_dir="$SCRIPT_DIR/agents/skills"
+        deploy_script="$skills_dir/Deploy-Skill.ps1"
         if [[ ! -d "$skills_dir" ]]; then
             echo "error: skills directory not found at $skills_dir" >&2
             exit 1
         fi
+        if [[ ! -f "$deploy_script" ]]; then
+            echo "error: Deploy-Skill.ps1 not found at $deploy_script" >&2
+            echo "  the extension clone may be incomplete; try: gh extension upgrade misc-tools" >&2
+            exit 1
+        fi
         # A skill is any subdirectory of agents/skills/ that contains SKILL.md.
-        mapfile -t skills < <(find "$skills_dir" -mindepth 2 -maxdepth 2 -name SKILL.md -print0 \
-            | xargs -0 -I {} dirname {} | xargs -n1 basename | sort)
+        # Avoid `mapfile` (bash 4+) so this works on macOS's default bash 3.2.
+        skills=()
+        while IFS= read -r skill_path; do
+            skills+=("$(basename "$skill_path")")
+        done < <(find "$skills_dir" -mindepth 2 -maxdepth 2 -name SKILL.md \
+            -exec dirname {} \; | sort)
         if [[ ${#skills[@]} -eq 0 ]]; then
             echo "error: no skills found under $skills_dir" >&2
             exit 1
@@ -99,7 +109,7 @@ case "$cmd" in
         for skill in "${skills[@]}"; do
             echo
             echo "=== $skill ==="
-            pwsh -NoProfile -File "$skills_dir/Deploy-Skill.ps1" -SkillName "$skill" "$@"
+            pwsh -NoProfile -File "$deploy_script" -SkillName "$skill" "$@"
         done
         ;;
     list)
