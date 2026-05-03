@@ -12,7 +12,8 @@
     apply-agent-instructions skill instead.
 
 .PARAMETER TargetRepoPath
-    Absolute path to the target repository's working tree.
+    Absolute path to the target repository's working tree. Defaults to the
+    current working directory when not specified.
 
 .PARAMETER SkillName
     Skill folder name under agents/skills/ in misc-tools (e.g. 'apply-agent-instructions').
@@ -31,6 +32,10 @@
     Git ref (branch/tag/sha). Defaults to 'main'.
 
 .EXAMPLE
+    ./Deploy-Skill.ps1 -SkillName iterate-pr-review
+    # Installs into the current directory (PWD) under all three agent roots.
+
+.EXAMPLE
     ./Deploy-Skill.ps1 -TargetRepoPath E:\rajfinancial -SkillName apply-agent-instructions
 
 .EXAMPLE
@@ -38,8 +43,7 @@
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)]
-    [string]$TargetRepoPath,
+    [string]$TargetRepoPath = (Get-Location).Path,
 
     [Parameter(Mandatory)]
     [string]$SkillName,
