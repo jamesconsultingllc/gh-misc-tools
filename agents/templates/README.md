@@ -6,7 +6,7 @@ Scripts, shared content, and an AI agent skill for managing agent instruction te
 
 | Repo | Purpose | Template? |
 |------|---------|-----------|
-| [`misc-tools`](https://github.com/jamesconsultingllc/misc-tools) | This repo — scripts, shared master, skills | No |
+| [`gh-misc-tools`](https://github.com/jamesconsultingllc/gh-misc-tools) | This repo — gh CLI extension, scripts, shared master, skills | No |
 | [`template-client`](https://github.com/jamesconsultingllc/template-client) | TypeScript / React / MSAL | Yes |
 | [`template-server`](https://github.com/jamesconsultingllc/template-server) | C# / .NET / Azure Functions | Yes |
 | [`template-library`](https://github.com/jamesconsultingllc/template-library) | C# / NuGet class library | Yes |
@@ -23,7 +23,7 @@ src/AGENTS.md                      ← Stack-specific rules (closest file wins)
 ## This Repo Structure
 
 ```
-misc-tools/
+gh-misc-tools/
 └── agents/
     ├── templates/
     │   ├── _shared/AGENTS.md          # Master shared instructions (single source of truth)
@@ -31,11 +31,17 @@ misc-tools/
     │   ├── Sync-SharedAgents.ps1      # Push _shared/AGENTS.md to all 3 template repos
     │   └── README.md                  # This file
     └── skills/
-        ├── Deploy-Skill.ps1           # Copy a skill into a target repo
-        └── apply-agent-instructions/  # Agent skill for intelligent merge
-            ├── SKILL.md
-            └── references/
-                └── architecture.md
+        ├── Deploy-Skill.ps1           # Skill deployer (invoked by `gh misc-tools deploy-skill`)
+        ├── apply-agent-instructions/  # Agent skill for intelligent merge
+        │   ├── SKILL.md
+        │   └── references/
+        │       └── architecture.md
+        └── iterate-pr-review/          # PR review iteration skill
+            └── SKILL.md
+
+Also at the repo root:
+  gh-misc-tools                       # gh CLI extension entry point
+                                       # (gh extension install jamesconsultingllc/gh-misc-tools)
 ```
 
 ## Creating a New Repo from a Template
@@ -56,14 +62,32 @@ gh repo create jamesconsultingllc/my-new-lib --template jamesconsultingllc/templ
 
 ### Option A: Agent Skill (recommended — intelligent merge)
 
-Deploy the skill into your target repo, then ask the agent to apply it:
+Install the gh extension once, then deploy skills with one command:
 
-```powershell
-cd agents\skills
-.\Deploy-Skill.ps1 -TargetRepoPath C:\repos\my-app -SkillName apply-agent-instructions
-# Writes to .github/skills/, .claude/skills/, and .agents/skills/ by default.
-# Use -Agent copilot|claude|neutral to scope to one convention.
+> **Note:** the `gh misc-tools` dispatcher is a Bash script. On **Windows**,
+> run it from **WSL** or **Git Bash**. For a Windows-native flow, clone
+> this repo and run `pwsh -File agents/skills/Deploy-Skill.ps1 -SkillName <name>`
+> directly.
+
+```bash
+gh extension install jamesconsultingllc/gh-misc-tools
+
+# Global per-user install (default)
+gh misc-tools deploy-skill apply-agent-instructions
+
+# Repo-local install
+gh misc-tools deploy-skill apply-agent-instructions -TargetRepoPath ~/repos/my-app
+
+# Scope to one agent convention
+gh misc-tools deploy-skill apply-agent-instructions -Agent copilot
+
+# Update the extension when new skills land
+gh extension upgrade gh-misc-tools
 ```
+
+Writes to `.github/skills/`, `.claude/skills/`, and `.agents/skills/` by
+default when `-TargetRepoPath` is supplied; otherwise installs globally
+under `~/.copilot/skills/`, `~/.claude/skills/`, `~/.agents/skills/`.
 
 Then in your agent chat:
 
@@ -88,7 +112,7 @@ cd agents\templates
 ```
 
 The script downloads files directly from the template repos on GitHub via `gh api`.
-No local template copies needed — just clone `misc-tools` and run.
+No local template copies needed — clone `jamesconsultingllc/gh-misc-tools` and run the script from `agents/templates/`. (The `gh misc-tools` extension exposes skill deployment commands, not these PowerShell template scripts, so cloning is the right path for this flow.)
 
 ## Updating Shared Rules
 
@@ -131,5 +155,6 @@ Template repos are snapshots — downstream repos don't auto-update.
 |------|---------|
 | `Add-AgentInstructions.ps1` | Download template files from GitHub into a target repo |
 | `Sync-SharedAgents.ps1` | Push `_shared/AGENTS.md` to all 3 template repos via GitHub API |
-| `Deploy-Skill.ps1` | Copy a skill from misc-tools into a target repo (`.github/skills/`, `.claude/skills/`, `.agents/skills/`) |
+| `gh-misc-tools` | gh CLI extension entry point (`gh misc-tools deploy-skill <name>`) — install via `gh extension install jamesconsultingllc/gh-misc-tools` |
+| `Deploy-Skill.ps1` | Underlying skill deployer (invoked by the gh extension; can also be run directly from a checkout) |
 | `apply-agent-instructions` skill | Agent-driven intelligent merge (detects stack, compares sections, preserves custom content) |

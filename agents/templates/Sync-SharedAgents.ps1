@@ -83,7 +83,7 @@ foreach ($repo in $repos) {
 
     # Build the request body
     $body = @{
-        message = "Update shared AGENTS.md from misc-tools"
+        message = "Update shared AGENTS.md from gh-misc-tools"
         content = $localBase64
     }
     if ($remoteSha) {

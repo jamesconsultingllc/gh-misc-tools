@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-    Deploys an agent skill from misc-tools either globally (per-user) or into
+    Deploys an agent skill from gh-misc-tools either globally (per-user) or into
     a specific repository.
 
 .DESCRIPTION
-    Pulls a skill (SKILL.md + references/) from jamesconsultingllc/misc-tools
+    Pulls a skill (SKILL.md + references/) from jamesconsultingllc/gh-misc-tools
     via the GitHub API and writes it where local agents (Copilot, Claude) can
     discover it.
 
@@ -30,17 +30,17 @@
     directory (see DESCRIPTION).
 
 .PARAMETER SkillName
-    Skill folder name under agents/skills/ in misc-tools (e.g. 'apply-agent-instructions').
+    Skill folder name under agents/skills/ in gh-misc-tools (e.g. 'apply-agent-instructions').
 
 .PARAMETER Agent
     Which agent convention(s) to deploy under. One of: copilot, claude, neutral, all.
     Defaults to 'all'.
 
 .PARAMETER SourceOwner
-    GitHub org/user hosting misc-tools. Defaults to 'jamesconsultingllc'.
+    GitHub org/user hosting gh-misc-tools. Defaults to 'jamesconsultingllc'.
 
 .PARAMETER SourceRepo
-    Repo name. Defaults to 'misc-tools'.
+    Repo name. Defaults to 'gh-misc-tools'.
 
 .PARAMETER Ref
     Git ref (branch/tag/sha). Defaults to 'main'.
@@ -68,7 +68,7 @@ param(
     [string]$Agent = 'all',
 
     [string]$SourceOwner = 'jamesconsultingllc',
-    [string]$SourceRepo  = 'misc-tools',
+    [string]$SourceRepo  = 'gh-misc-tools',
     [string]$Ref         = 'main'
 )
 
