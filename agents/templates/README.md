@@ -64,6 +64,11 @@ gh repo create jamesconsultingllc/my-new-lib --template jamesconsultingllc/templ
 
 Install the gh extension once, then deploy skills with one command:
 
+> **Note:** the `gh misc-tools` dispatcher is a Bash script. On **Windows**,
+> run it from **WSL** or **Git Bash**. For a Windows-native flow, clone
+> `gh-misc-tools` and run `agents/skills/Deploy-Skill.ps1` directly via
+> `pwsh` (see [Option B](#option-b-powershell-script-fresh-install--overwrite)).
+
 ```bash
 gh extension install jamesconsultingllc/gh-misc-tools
 
