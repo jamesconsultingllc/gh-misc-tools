@@ -66,8 +66,8 @@ Install the gh extension once, then deploy skills with one command:
 
 > **Note:** the `gh misc-tools` dispatcher is a Bash script. On **Windows**,
 > run it from **WSL** or **Git Bash**. For a Windows-native flow, clone
-> `gh-misc-tools` and run `agents/skills/Deploy-Skill.ps1` directly via
-> `pwsh` (see [Option B](#option-b-powershell-script-fresh-install--overwrite)).
+> this repo and run `pwsh -File agents/skills/Deploy-Skill.ps1 -SkillName <name>`
+> directly.
 
 ```bash
 gh extension install jamesconsultingllc/gh-misc-tools
