@@ -7,7 +7,7 @@
 | `jamesconsultingllc/template-client` | TypeScript / React / MSAL template | `https://github.com/jamesconsultingllc/template-client` |
 | `jamesconsultingllc/template-server` | C# / .NET / Azure Functions template | `https://github.com/jamesconsultingllc/template-server` |
 | `jamesconsultingllc/template-library` | C# / NuGet class library template | `https://github.com/jamesconsultingllc/template-library` |
-| `jamesconsultingllc/misc-tools` | This repo — scripts, shared master, skills | `https://github.com/jamesconsultingllc/misc-tools` |
+| `jamesconsultingllc/gh-misc-tools` | This repo — scripts, shared master, skills | `https://github.com/jamesconsultingllc/gh-misc-tools` |
 
 ## File Layout in Each Template Repo
 
