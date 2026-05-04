@@ -112,7 +112,7 @@ cd agents\templates
 ```
 
 The script downloads files directly from the template repos on GitHub via `gh api`.
-No local template copies needed — install the extension (`gh extension install jamesconsultingllc/gh-misc-tools`) or clone `gh-misc-tools` and run.
+No local template copies needed — clone `jamesconsultingllc/gh-misc-tools` and run the script from `agents/templates/`. (The `gh misc-tools` extension exposes skill deployment commands, not these PowerShell template scripts, so cloning is the right path for this flow.)
 
 ## Updating Shared Rules
 
