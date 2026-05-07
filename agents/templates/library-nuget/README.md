@@ -110,7 +110,7 @@ On the user-assigned managed identity (e.g. `jc-azure-signing-mi`):
 | Subject | `repo:<OWNER>/<REPO>:environment:release` |
 | Audience | `api://AzureADTokenExchange` |
 
-The MI must have the **Artifact Signing Certificate Profile Signer** role on the Trusted Signing account.
+The MI must have the **Artifact Signing Certificate Profile Signer** role scoped to the Trusted Signing **certificate profile** (least privilege), not the whole account.
 (Older subscriptions may show this as `Trusted Signing Certificate Profile Signer` — same role, pre-rebrand name.)
 
 > Full signing infrastructure walkthrough (account, profile, RBAC, region selection)
@@ -152,6 +152,6 @@ Then customize:
 | `NuGet/login` returns 403 | `id-token: write` missing | Already in template — don't remove |
 | "no matching policy" | Workflow filename mismatch | Filename on nuget.org must be exactly `publish.yml` |
 | `azure/login` fails | Federated credential subject doesn't match | Subject must be `repo:OWNER/REPO:environment:release` (case-sensitive) |
-| `sign` step fails with `Forbidden` | MI missing role on Trusted Signing account | Assign `Artifact Signing Certificate Profile Signer` (older subscriptions may still expose the legacy alias `Trusted Signing Certificate Profile Signer`) |
+| `sign` step fails with `Forbidden` | MI missing role on the Trusted Signing certificate profile | Assign `Artifact Signing Certificate Profile Signer` scoped to the certificate profile (older subscriptions may still expose the legacy alias `Trusted Signing Certificate Profile Signer`) |
 | Push fails with `409 Conflict` | Re-running same version | `--skip-duplicate` is already set; bump `VersionPrefix` |
 | Policy stuck "temporarily active" | Private repo, no successful publish yet | Publish within 7 days of policy creation |
