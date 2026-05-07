@@ -10,11 +10,6 @@ on:
   push:
     branches: ['release/**']
     tags: ['v*']
-  workflow_dispatch:
-    inputs:
-      reason:
-        description: 'Reason for manual publish'
-        required: false
 
 concurrency:
   group: publish-${{ github.ref }}
@@ -28,7 +23,7 @@ jobs:
 
     permissions:
       id-token: write   # Required for OIDC (NuGet/login + azure/login)
-      contents: read
+      contents: write  # Required by softprops/action-gh-release on stable tags. Read-only would 403 the release step.
 
     steps:
       - name: Checkout
@@ -51,6 +46,10 @@ jobs:
           # VersionPrefix from the .csproj is the source of truth for stable.
           # Adjust the path to match your repo layout.
           PROJECT_FILE="$(find . -name '*.csproj' -not -path '*/Tests/*' -not -path '*.Tests/*' | head -1)"
+          if [ -z "${PROJECT_FILE:-}" ] || [ ! -f "$PROJECT_FILE" ]; then
+            echo "::error::Could not locate a non-test .csproj. Adjust the find filter in publish.yml to match this repo's layout."
+            exit 1
+          fi
           echo "Project: $PROJECT_FILE"
 
           PREFIX=$(grep -oE '<VersionPrefix>[^<]+' "$PROJECT_FILE" | head -1 | sed 's|<VersionPrefix>||') || true
@@ -64,14 +63,27 @@ jobs:
           fi
 
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            # Strict SemVer only — vX.Y.Z. Prerelease/build metadata not allowed on the stable path;
+            # use release/** branches for RCs.
+            if [[ ! "${GITHUB_REF}" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Stable tags must match v<MAJOR>.<MINOR>.<PATCH> exactly. Got: ${GITHUB_REF#refs/tags/}"
+              exit 1
+            fi
+            # Stable tags must point at a commit on main. Reject tags created off
+            # any other branch so we can't accidentally ship an untested SHA.
+            git fetch origin main --depth=0 >/dev/null 2>&1 || git fetch origin main
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+              echo "::error::Tag ${GITHUB_REF#refs/tags/} points at $GITHUB_SHA which is not on origin/main. Stable tags must be cut from main."
+              exit 1
+            fi
             VERSION="${GITHUB_REF#refs/tags/v}"
             CHANNEL="stable"
           elif [[ "${GITHUB_REF}" == refs/heads/release/* ]]; then
             VERSION="${PREFIX}-rc.${{ github.run_number }}"
             CHANNEL="rc"
           else
-            VERSION="${PREFIX}-preview.${{ github.run_number }}"
-            CHANNEL="preview"
+            echo "::error::Unsupported ref ${GITHUB_REF}. Publish runs only from release/** or v<X.Y.Z> tags."
+            exit 1
           fi
 
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"

@@ -64,7 +64,12 @@ Go to **[nuget.org/account/trustedpublishing](https://www.nuget.org/account/trus
 
 **Settings → Environments → New environment → `release`**
 
-Recommended: enable **Required reviewers** to gate stable publishes.
+Recommended: enable **Required reviewers** to gate publishes.
+
+> ⚠️ Required reviewers on the `release` environment gate **every** publish that uses this workflow — both RC publishes (push to `release/**`) and stable publishes (tag `v*`). If you only want to gate stable publishes, either:
+>
+> - split the publish job into two environments (e.g. `release-rc` without reviewers and `release-stable` with reviewers — note this requires two NuGet Trusted Publishing policies, since the policy matches on environment name), **or**
+> - skip the environment gate and rely on branch protection / tag-protection rules to control who can push `release/**` and `v*` refs.
 
 #### Environment **secret**
 
@@ -84,6 +89,9 @@ Recommended: enable **Required reviewers** to gate stable publishes.
 | `TRUSTED_SIGNING_ENDPOINT` | Region endpoint, e.g. `https://wcus.codesigning.azure.net/` |
 | `SIGN_TOOL_VERSION` | _(optional)_ Override the pinned `dotnet sign` version |
 
+> **Region note:** The `TRUSTED_SIGNING_ENDPOINT` host must match the region of the Trusted Signing account
+> (e.g. `eus`, `wus2`, `wcus`). Wrong region = signing fails with an opaque 404.
+
 #### Optional Sonar variables (CI only)
 
 | Name | Description |
@@ -102,9 +110,11 @@ On the user-assigned managed identity (e.g. `jc-azure-signing-mi`):
 | Subject | `repo:<OWNER>/<REPO>:environment:release` |
 | Audience | `api://AzureADTokenExchange` |
 
-The MI must have the **Trusted Signing Certificate Profile Signer** role on the Trusted Signing account.
+The MI must have the **Artifact Signing Certificate Profile Signer** role on the Trusted Signing account.
+(Older subscriptions may show this as `Trusted Signing Certificate Profile Signer` — same role, pre-rebrand name.)
 
-> See [`docs/azure-artifact-signing-setup.md`](../../../docs/azure-artifact-signing-setup.md) for the full signing infrastructure walkthrough (account, profile, RBAC, region).
+> Full signing infrastructure walkthrough (account, profile, RBAC, region selection)
+> lives in [`docs/azure-artifact-signing-setup.md`](../../../docs/azure-artifact-signing-setup.md) at the repo root.
 
 ---
 
