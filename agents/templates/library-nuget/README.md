@@ -26,8 +26,8 @@ Reusable GitHub Actions workflows for **.NET class libraries** that publish to *
 |---------|---------|-----------|
 | Push/PR to `develop`, `feature/**` | n/a | No — CI only (artifact uploaded) |
 | Push to `release/**` | `${VersionPrefix}-rc.${run_number}` | **Yes — RC** to nuget.org |
-| Tag `v*` on `main` | `${VersionPrefix}` (stable) | **Yes — stable** to nuget.org |
-| `hotfix/*` → merge to `main` → tag | `${VersionPrefix}` (stable) | Yes — same as tag flow |
+| Tag `v${VersionPrefix}` on `main` | `${VersionPrefix}` (stable; tag must match project version) | **Yes — stable** to nuget.org |
+| `hotfix/*` → merge to `main` → tag `v${VersionPrefix}` | `${VersionPrefix}` (stable; tag must match project version) | Yes — same as tag flow |
 
 > A single `publish.yml` covers both flows. NuGet Trusted Publishing matches the **exact filename**, so one policy is enough.
 
@@ -37,7 +37,7 @@ Reusable GitHub Actions workflows for **.NET class libraries** that publish to *
 
 ### 1. Project file
 
-`publish.yml` reads `<VersionPrefix>` from the `.csproj`. Either:
+`publish.yml` reads `<VersionPrefix>` from the package `.csproj`. For stable publishes, the `vX.Y.Z` tag must match that project version. Either:
 
 ```xml
 <PropertyGroup>
@@ -45,7 +45,7 @@ Reusable GitHub Actions workflows for **.NET class libraries** that publish to *
 </PropertyGroup>
 ```
 
-…or use `<Version>` directly. Bump this for every release. RC suffix is appended automatically.
+…or use `<Version>` directly. Bump this for every release, tag stable releases as `v<VersionPrefix>`, and let release branches append the RC suffix automatically.
 
 ### 2. NuGet Trusted Publishing policy
 
@@ -130,7 +130,7 @@ cp <gh-misc-tools>/agents/templates/library-nuget/.github/workflows/*.yml .githu
 Then customize:
 
 1. `ci.yml` — adjust `dotnet-version` to match your `<TargetFrameworks>`.
-2. `publish.yml` — update the project-detection glob if your repo has multiple `.csproj` files.
+2. `publish.yml` — set `PACKAGE_PROJECT` to your packable library `.csproj` if your repo has multiple projects.
 
 ---
 
