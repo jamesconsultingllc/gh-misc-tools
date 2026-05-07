@@ -13,6 +13,22 @@
 
 ---
 
+## Organization Identity (jamesconsultingllc)
+
+Constants used by every repo in this org. Reference these directly — never re-discover them.
+
+| Identifier | Value |
+|-----------|-------|
+| **Entra (Azure AD) Tenant ID** | `a2bc6fb5-fba9-40b4-9ecc-2acf61cae876` |
+| **Azure DevOps organization** | `jamesconsulting` (`https://dev.azure.com/jamesconsulting`) |
+| **GitHub organization** | `jamesconsultingllc` |
+| **SonarCloud organization** | `james-consulting-llc` |
+
+The tenant ID is the same for ADO, Azure subscriptions, and federated credentials.
+Use it for `az login --tenant`, `azure/login@v2` `tenant-id`, ADO REST `?api-version=...&tenant-id=...`, etc.
+
+---
+
 ## Vertical Slice Implementation
 
 **Implement features as vertical slices — UI to datastore — not horizontal layers.**
