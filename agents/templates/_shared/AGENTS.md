@@ -13,6 +13,39 @@
 
 ---
 
+## Organization Identity (jamesconsultingllc)
+
+Constants used by every repo in this org. Reference these directly — never re-discover them.
+
+| Identifier | Value |
+|-----------|-------|
+| **Entra (Azure AD) Tenant ID** | `a2bc6fb5-fba9-40b4-9ecc-2acf61cae876` |
+| **Azure DevOps organization** | `jamesconsulting` (`https://dev.azure.com/jamesconsulting`) |
+| **GitHub organization** | `jamesconsultingllc` |
+| **SonarCloud organization** | `james-consulting-llc` |
+
+The tenant ID is the same for ADO, Azure subscriptions, and federated credentials.
+Use it for `az login --tenant`, `azure/login@v2` `tenant-id`, ADO REST `?api-version=...&tenant-id=...`, etc.
+
+---
+
+## GitHub Copilot Reviewer — Quick Reference
+
+To request a Copilot review (or re-request one after pushing fixes), use:
+
+```bash
+gh pr edit <PR> --add-reviewer copilot-pull-request-reviewer
+```
+
+- The bot login is **`copilot-pull-request-reviewer`** — `Copilot`/`copilot`/`@copilot` all fail.
+- Do **not** use REST `POST /pulls/N/requested_reviewers` — returns 422 "not a collaborator".
+- Do **not** use the GraphQL `requestReviews` mutation with `copilotReview: true` — argument is not in the public schema.
+- Re-adding an already-requested reviewer re-triggers them against the latest commit.
+
+Full workflow lives in the [`iterate-pr-review`](https://github.com/jamesconsultingllc/gh-misc-tools/blob/main/agents/skills/iterate-pr-review/SKILL.md) skill.
+
+---
+
 ## Vertical Slice Implementation
 
 **Implement features as vertical slices — UI to datastore — not horizontal layers.**

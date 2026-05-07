@@ -27,6 +27,9 @@ gh-misc-tools/
 └── agents/
     ├── templates/
     │   ├── _shared/AGENTS.md          # Master shared instructions (single source of truth)
+    │   ├── library-nuget/             # GH Actions workflows for .NET library publishing
+    │   │   ├── .github/workflows/     #   ci.yml + publish.yml (NuGet Trusted Publishing + Trusted Signing OIDC)
+    │   │   └── README.md              #   Setup guide for the workflows
     │   ├── Add-AgentInstructions.ps1  # Pull template from GitHub into a target repo
     │   ├── Sync-SharedAgents.ps1      # Push _shared/AGENTS.md to all 3 template repos
     │   └── README.md                  # This file

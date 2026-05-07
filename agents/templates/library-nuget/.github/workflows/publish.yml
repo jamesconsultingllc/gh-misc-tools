@@ -1,0 +1,287 @@
+name: Publish
+
+# Pattern B (GitFlow):
+#   - Push to release/**  -> RC publish (e.g. 2.0.0-rc.42)
+#   - Tag v*              -> stable publish (e.g. 2.0.0)
+#
+# A single workflow file is required by NuGet Trusted Publishing — the policy
+# matches on the exact filename.
+on:
+  push:
+    branches: ['release/**']
+    tags: ['v*']
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Optional: set to the packable library .csproj path when the repo contains
+  # multiple projects. If empty, the workflow auto-detects the first non-test .csproj.
+  PACKAGE_PROJECT: ''
+
+jobs:
+  publish-rc:
+    name: Build, Sign, Publish RC
+    if: startsWith(github.ref, 'refs/heads/release/')
+    runs-on: windows-latest  # Required: Azure code-signing clients (sign / Trusted Signing action) call Windows-only APIs.
+    environment: release  # Optional approval gate. Required by NuGet Trusted Publishing policy if configured.
+
+    permissions:
+      id-token: write   # Required for OIDC (NuGet/login + azure/login)
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+
+      - name: Determine RC version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "${PACKAGE_PROJECT:-}" ]; then
+            PROJECT_FILE="$PACKAGE_PROJECT"
+          else
+            PROJECT_FILE="$(find . -name '*.csproj' -not -path '*/Tests/*' -not -path '*.Tests/*' | head -1)"
+          fi
+          if [ -z "${PROJECT_FILE:-}" ] || [ ! -f "$PROJECT_FILE" ]; then
+            echo "::error::Could not locate the package .csproj. Set PACKAGE_PROJECT in publish.yml to the packable project path."
+            exit 1
+          fi
+          echo "Project: $PROJECT_FILE"
+
+          PREFIX=$(grep -oE '<VersionPrefix>[^<]+' "$PROJECT_FILE" | head -1 | sed 's|<VersionPrefix>||') || true
+          if [ -z "${PREFIX:-}" ]; then
+            PREFIX=$(grep -oE '<Version>[^<]+' "$PROJECT_FILE" | head -1 | sed 's|<Version>||') || true
+          fi
+          if [ -z "${PREFIX:-}" ]; then
+            echo "::error::Could not determine VersionPrefix or Version from $PROJECT_FILE"
+            exit 1
+          fi
+
+          VERSION="${PREFIX}-rc.${{ github.run_number }}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "project_file=$PROJECT_FILE" >> "$GITHUB_OUTPUT"
+          echo "Publishing $VERSION (rc) from $PROJECT_FILE"
+
+      - name: Restore
+        run: dotnet restore
+
+      - name: Build
+        run: dotnet build --configuration Release --no-restore -p:Version=${{ steps.version.outputs.version }}
+
+      - name: Test
+        run: dotnet test --configuration Release --no-build
+
+      - name: Pack
+        shell: bash
+        run: |
+          dotnet pack "${{ steps.version.outputs.project_file }}" \
+            --configuration Release \
+            --no-build \
+            --output ./artifacts \
+            -p:Version=${{ steps.version.outputs.version }}
+
+      # ----- Azure Trusted Signing (sign the .nupkg) -----
+      # Requires a GitHub federated credential on the user-assigned managed identity.
+      # Subject claim:  repo:OWNER/REPO:environment:release
+      # Issuer:         https://token.actions.githubusercontent.com
+      # Audience:       api://AzureADTokenExchange
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install dotnet sign
+        shell: pwsh
+        run: |
+          dotnet tool install --global sign --version ${{ vars.SIGN_TOOL_VERSION || '0.9.1-beta.24469.1' }}
+
+      - name: Sign nupkg(s)
+        shell: pwsh
+        run: |
+          sign code trusted-signing `
+            --trusted-signing-account "${{ vars.TRUSTED_SIGNING_ACCOUNT }}" `
+            --certificate-profile "${{ vars.TRUSTED_SIGNING_PROFILE }}" `
+            --endpoint "${{ vars.TRUSTED_SIGNING_ENDPOINT }}" `
+            --base-directory "$(Get-Location)\artifacts" `
+            "*.nupkg"
+
+      # ----- NuGet Trusted Publishing (OIDC, no API key) -----
+      - name: NuGet login (OIDC)
+        id: nuget-login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}  # nuget.org profile NAME, not email
+
+      - name: Push to nuget.org
+        shell: bash
+        run: |
+          dotnet nuget push "./artifacts/*.nupkg" \
+            --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" \
+            --source https://api.nuget.org/v3/index.json \
+            --skip-duplicate
+
+      - name: Upload signed package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: published-${{ steps.version.outputs.version }}
+          path: ./artifacts/*.nupkg
+          retention-days: 90
+
+  publish-stable:
+    name: Build, Sign, Publish Stable
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest  # Required: Azure code-signing clients (sign / Trusted Signing action) call Windows-only APIs.
+    environment: release  # Optional approval gate. Required by NuGet Trusted Publishing policy if configured.
+
+    permissions:
+      id-token: write   # Required for OIDC (NuGet/login + azure/login)
+      contents: write  # Required by softprops/action-gh-release on stable tags. RC publishes do not receive this permission.
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+
+      - name: Determine stable version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "${PACKAGE_PROJECT:-}" ]; then
+            PROJECT_FILE="$PACKAGE_PROJECT"
+          else
+            PROJECT_FILE="$(find . -name '*.csproj' -not -path '*/Tests/*' -not -path '*.Tests/*' | head -1)"
+          fi
+          if [ -z "${PROJECT_FILE:-}" ] || [ ! -f "$PROJECT_FILE" ]; then
+            echo "::error::Could not locate the package .csproj. Set PACKAGE_PROJECT in publish.yml to the packable project path."
+            exit 1
+          fi
+          echo "Project: $PROJECT_FILE"
+
+          PREFIX=$(grep -oE '<VersionPrefix>[^<]+' "$PROJECT_FILE" | head -1 | sed 's|<VersionPrefix>||') || true
+          if [ -z "${PREFIX:-}" ]; then
+            PREFIX=$(grep -oE '<Version>[^<]+' "$PROJECT_FILE" | head -1 | sed 's|<Version>||') || true
+          fi
+          if [ -z "${PREFIX:-}" ]; then
+            echo "::error::Could not determine VersionPrefix or Version from $PROJECT_FILE"
+            exit 1
+          fi
+
+          if [[ ! "${GITHUB_REF}" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Stable tags must match v<MAJOR>.<MINOR>.<PATCH> exactly. Got: ${GITHUB_REF#refs/tags/}"
+            exit 1
+          fi
+
+          VERSION="${GITHUB_REF#refs/tags/v}"
+          if [ "$VERSION" != "$PREFIX" ]; then
+            echo "::error::Stable tag v$VERSION must match $PROJECT_FILE VersionPrefix/Version ($PREFIX)."
+            exit 1
+          fi
+
+          # Stable tags must point at a commit on main. Reject tags created off
+          # any other branch so we can't accidentally ship an untested SHA.
+          git fetch origin main --depth=0 >/dev/null 2>&1 || git fetch origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Tag ${GITHUB_REF#refs/tags/} points at $GITHUB_SHA which is not on origin/main. Stable tags must be cut from main."
+            exit 1
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "project_file=$PROJECT_FILE" >> "$GITHUB_OUTPUT"
+          echo "Publishing $VERSION (stable) from $PROJECT_FILE"
+
+      - name: Restore
+        run: dotnet restore
+
+      - name: Build
+        run: dotnet build --configuration Release --no-restore -p:Version=${{ steps.version.outputs.version }}
+
+      - name: Test
+        run: dotnet test --configuration Release --no-build
+
+      - name: Pack
+        shell: bash
+        run: |
+          dotnet pack "${{ steps.version.outputs.project_file }}" \
+            --configuration Release \
+            --no-build \
+            --output ./artifacts \
+            -p:Version=${{ steps.version.outputs.version }}
+
+      # ----- Azure Trusted Signing (sign the .nupkg) -----
+      # Requires a GitHub federated credential on the user-assigned managed identity.
+      # Subject claim:  repo:OWNER/REPO:environment:release
+      # Issuer:         https://token.actions.githubusercontent.com
+      # Audience:       api://AzureADTokenExchange
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install dotnet sign
+        shell: pwsh
+        run: |
+          dotnet tool install --global sign --version ${{ vars.SIGN_TOOL_VERSION || '0.9.1-beta.24469.1' }}
+
+      - name: Sign nupkg(s)
+        shell: pwsh
+        run: |
+          sign code trusted-signing `
+            --trusted-signing-account "${{ vars.TRUSTED_SIGNING_ACCOUNT }}" `
+            --certificate-profile "${{ vars.TRUSTED_SIGNING_PROFILE }}" `
+            --endpoint "${{ vars.TRUSTED_SIGNING_ENDPOINT }}" `
+            --base-directory "$(Get-Location)\artifacts" `
+            "*.nupkg"
+
+      # ----- NuGet Trusted Publishing (OIDC, no API key) -----
+      - name: NuGet login (OIDC)
+        id: nuget-login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}  # nuget.org profile NAME, not email
+
+      - name: Push to nuget.org
+        shell: bash
+        run: |
+          dotnet nuget push "./artifacts/*.nupkg" \
+            --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" \
+            --source https://api.nuget.org/v3/index.json \
+            --skip-duplicate
+
+      - name: Upload signed package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: published-${{ steps.version.outputs.version }}
+          path: ./artifacts/*.nupkg
+          retention-days: 90
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          generate_release_notes: true
+          files: ./artifacts/*.nupkg
