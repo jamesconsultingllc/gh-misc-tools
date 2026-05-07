@@ -18,7 +18,7 @@ concurrency:
 jobs:
   publish:
     name: Build, Sign, Publish
-    runs-on: ubuntu-latest
+    runs-on: windows-latest  # Required: Azure code-signing clients (sign / Trusted Signing action) call Windows-only APIs.
     environment: release  # Optional approval gate. Required by NuGet Trusted Publishing policy if configured.
 
     permissions:
@@ -100,6 +100,7 @@ jobs:
         run: dotnet test --configuration Release --no-build
 
       - name: Pack
+        shell: bash
         run: |
           dotnet pack \
             --configuration Release \
@@ -120,16 +121,18 @@ jobs:
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
       - name: Install dotnet sign
+        shell: pwsh
         run: |
           dotnet tool install --global sign --version ${{ vars.SIGN_TOOL_VERSION || '0.9.1-beta.24469.1' }}
 
       - name: Sign nupkg(s)
+        shell: pwsh
         run: |
-          sign code trusted-signing \
-            --trusted-signing-account "${{ vars.TRUSTED_SIGNING_ACCOUNT }}" \
-            --trusted-signing-certificate-profile "${{ vars.TRUSTED_SIGNING_PROFILE }}" \
-            --trusted-signing-endpoint "${{ vars.TRUSTED_SIGNING_ENDPOINT }}" \
-            --base-directory "$(pwd)/artifacts" \
+          sign code trusted-signing `
+            --trusted-signing-account "${{ vars.TRUSTED_SIGNING_ACCOUNT }}" `
+            --certificate-profile "${{ vars.TRUSTED_SIGNING_PROFILE }}" `
+            --endpoint "${{ vars.TRUSTED_SIGNING_ENDPOINT }}" `
+            --base-directory "$(Get-Location)\artifacts" `
             "*.nupkg"
 
       # ----- NuGet Trusted Publishing (OIDC, no API key) -----
@@ -140,6 +143,7 @@ jobs:
           user: ${{ secrets.NUGET_USER }}  # nuget.org profile NAME, not email
 
       - name: Push to nuget.org
+        shell: bash
         run: |
           dotnet nuget push "./artifacts/*.nupkg" \
             --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" \

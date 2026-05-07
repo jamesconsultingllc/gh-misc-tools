@@ -90,7 +90,7 @@ Recommended: enable **Required reviewers** to gate publishes.
 | `SIGN_TOOL_VERSION` | _(optional)_ Override the pinned `dotnet sign` version |
 
 > **Region note:** The `TRUSTED_SIGNING_ENDPOINT` host must match the region of the Trusted Signing account
-> (e.g. `eus`, `wus2`, `wcus`). Wrong region = signing fails with an opaque 404.
+> (e.g. `eus`, `wus2`, `wcus`). Wrong region → `403 Forbidden` from the signing endpoint.
 
 #### Optional Sonar variables (CI only)
 
@@ -152,6 +152,6 @@ Then customize:
 | `NuGet/login` returns 403 | `id-token: write` missing | Already in template — don't remove |
 | "no matching policy" | Workflow filename mismatch | Filename on nuget.org must be exactly `publish.yml` |
 | `azure/login` fails | Federated credential subject doesn't match | Subject must be `repo:OWNER/REPO:environment:release` (case-sensitive) |
-| `sign` step fails with `Forbidden` | MI missing role on Trusted Signing account | Assign `Trusted Signing Certificate Profile Signer` |
+| `sign` step fails with `Forbidden` | MI missing role on Trusted Signing account | Assign `Artifact Signing Certificate Profile Signer` (older subscriptions may still expose the legacy alias `Trusted Signing Certificate Profile Signer`) |
 | Push fails with `409 Conflict` | Re-running same version | `--skip-duplicate` is already set; bump `VersionPrefix` |
 | Policy stuck "temporarily active" | Private repo, no successful publish yet | Publish within 7 days of policy creation |
