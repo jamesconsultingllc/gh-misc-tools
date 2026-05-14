@@ -78,12 +78,20 @@ will follow. Two common shapes:
   exists, **review the locked block only** — questions are rationale and
   are not the contract.
 
-Extract the slice with `awk` (preserves heading boundaries):
+Extract the slice. Note that GNU `awk` range patterns (`/start/,/end/`)
+are **inclusive of the end line**, which would write the next section's
+heading into the slice. Use a flag-toggle pattern so the end anchor is
+NOT printed (`END_ANCHOR` is exclusive per the input contract):
 
 ```bash
-awk '/^## Wave 5/,/^## Brand decision/' "$PLAN_PATH" > /tmp/plan-slice.md
+awk '/^## Wave 5/{p=1} /^## Brand decision/{p=0} p' "$PLAN_PATH" \
+  > /tmp/plan-slice.md
 wc -l /tmp/plan-slice.md
 ```
+
+If you genuinely want the end anchor included (rare — usually the next
+heading is a different section), revert to the inclusive range form
+`awk '/^## Wave 5/,/^## Brand decision/'` and document the deviation.
 
 ### Step 1: Build the reviewer prompt
 
@@ -147,11 +155,17 @@ Use the `task` tool with:
 
 Parse the reviewer output:
 
-- **`OVERALL: READY-TO-IMPLEMENT`** → skip to Step 6.
+- **`OVERALL: READY-TO-IMPLEMENT`** → proceed to Step 5b (absorb any
+  remaining MEDIUMs as inline polish), then Step 6. The stop condition
+  permits up to 2 MEDIUMs at convergence, but "permits" does not mean
+  "drops" — every MEDIUM still needs to land in the locked block or
+  the rationale trail before reporting.
 - **`OVERALL: NEEDS-REVISION`** with HIGH findings → must absorb every
-  HIGH; MEDIUM at agent discretion (default: absorb all).
+  HIGH; MEDIUM at agent discretion (default: absorb all). Continue to
+  Step 4.
 - **`OVERALL: NEEDS-REVISION`** with only MEDIUM/LOW → absorb anything
   that reveals an implementation hole; defer pure stylistic notes.
+  Continue to Step 4.
 
 If the verdict is missing or malformed, treat it as `NEEDS-REVISION` and
 re-prompt with an explicit "Return one of: OVERALL: READY-TO-IMPLEMENT
@@ -190,6 +204,23 @@ landed correctly.
 Do NOT carry forward the old question text in the reviewer prompt —
 keep the prompt focused on the current locked block. The questions live
 in the plan as rationale; the reviewer only needs the contract.
+
+### Step 5b: Final-medium absorption (only when READY-TO-IMPLEMENT)
+
+When the reviewer returns `OVERALL: READY-TO-IMPLEMENT` with one or two
+remaining MEDIUM findings, do NOT skip them — fold each one into the
+plan **without** triggering another review pass:
+
+- Add a numbered question (continuing the existing sequence) with the
+  finding and its binding decision, exactly as in Step 4.
+- If the finding tightens a locked-constraint bullet, update that
+  bullet in place.
+- File any test/ownership todos the finding implies.
+
+The convergence stop condition exists because a strong reviewer's final
+MEDIUMs are reliably narrow polish items — they don't justify another
+full-context round-trip, but they are still real and must land in the
+contract. Dropping them silently negates the value of the loop.
 
 ### Step 6: Report
 
