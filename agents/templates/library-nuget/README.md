@@ -209,7 +209,7 @@ Each successful publish run uploads:
 | Artifact name | Contents | Retention |
 |---------------|----------|-----------|
 | `published-<version>` | Signed `.nupkg` | 90 days |
-| `signing-cert-<version>` | Leaf `.cer` (DER) | 365 days |
+| `signing-cert-<version>` | Leaf `.cer` (DER) | 90 days |
 
 The cert is also attached to the GitHub Release on stable publishes, and the job summary prints subject / issuer / SHA-256 / validity. If validation fails:
 
