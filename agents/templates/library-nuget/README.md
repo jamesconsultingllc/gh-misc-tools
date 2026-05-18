@@ -1,10 +1,12 @@
 # Library NuGet Template — GitHub Actions
 
-Reusable GitHub Actions workflows for **.NET class libraries** that publish to **nuget.org** using:
+A single consolidated GitHub Actions workflow for **.NET class libraries** that publish to **nuget.org** using:
 
 - **NuGet Trusted Publishing** (OIDC) — no long-lived API keys
-- **Azure Trusted Signing** (OIDC) — no long-lived signing secrets
-- **GitFlow** branching — RC builds from `release/**`, stable builds from version tags on `main`
+- **Azure Trusted Signing** (OIDC) — no long-lived signing secrets, automatic cert rotation
+- **GitFlow** branching — RC builds from `release/**`, stable builds from `v*` tags
+- **Nerdbank.GitVersioning** (NBGV) — single source of truth for version numbers
+- **Leaf signing-cert artifact** — per-run `.cer` artifact for quick nuget.org re-registration when the cert rotates
 
 > Pairs with [`template-library`](https://github.com/jamesconsultingllc/template-library) (the C# / NuGet class library template).
 
@@ -14,38 +16,80 @@ Reusable GitHub Actions workflows for **.NET class libraries** that publish to *
 
 ```
 .github/workflows/
-├── ci.yml        # Build, test, sonar, archive nupkg on every push/PR. No publish.
-└── publish.yml   # RC publish on release/**. Stable publish on tag v*.
+└── ci.yml        # Build/test on every push/PR + RC publish on release/** + stable publish on tag v*
 ```
+
+NuGet Trusted Publishing matches the **exact workflow filename**, so one file owns build, RC publish, and stable publish.
 
 ---
 
-## Trigger model (GitFlow)
+## Trigger model (GitFlow Pattern B)
 
-| Trigger | Version | Publishes? |
-|---------|---------|-----------|
-| Push/PR to `develop`, `feature/**` | n/a | No — CI only (artifact uploaded) |
-| Push to `release/**` | `${VersionPrefix}-rc.${run_number}` | **Yes — RC** to nuget.org |
-| Tag `v${VersionPrefix}` on `main` | `${VersionPrefix}` (stable; tag must match project version) | **Yes — stable** to nuget.org |
-| `hotfix/*` → merge to `main` → tag `v${VersionPrefix}` | `${VersionPrefix}` (stable; tag must match project version) | Yes — same as tag flow |
+| Trigger | Version source | Job(s) that run |
+|---------|----------------|-----------------|
+| Push/PR to `develop`, `feature/**` | NBGV → `<major>.<minor>.<patch>-alpha.<height>+<sha>` | `build-test` only |
+| Push to `release/**` | NBGV → `<major>.<minor>.<patch>-rc.<height>` | `build-test` + `publish-rc` |
+| Tag `v<MAJOR>.<MINOR>.<PATCH>` | git tag (must equal NBGV-computed version) | `build-test` + `publish-stable` |
+| `hotfix/*` → merge → tag `v*` | Same as tag flow | Same as tag flow |
 
-> A single `publish.yml` covers both flows. NuGet Trusted Publishing matches the **exact filename**, so one policy is enough.
+**Validation guards** the stable job enforces:
+
+- Tag matches `^v\d+\.\d+\.\d+$` (no `-rc`, no metadata)
+- `dotnet nbgv get-version` on the checked-out tag commit equals the tag version exactly (no `-g<sha>` suffix)
+- Tag commit is reachable from `$STABLE_BRANCH` (so a stray tag on a feature branch cannot ship)
+
+For NBGV to compute a tag-equal version, **`version.json` must list tags in `publicReleaseRefSpec`**:
+
+```jsonc
+{
+  "publicReleaseRefSpec": [
+    "^refs/heads/main$",         // or master
+    "^refs/heads/release/.*$",
+    "^refs/heads/hotfix/.*$",
+    "^refs/tags/v\\d+\\.\\d+\\.\\d+$"
+  ]
+}
+```
 
 ---
 
 ## One-time setup
 
-### 1. Project file
+### 1. Versioning: NBGV
 
-`publish.yml` reads `<VersionPrefix>` from the package `.csproj`. For stable publishes, the `vX.Y.Z` tag must match that project version. Either:
+Install Nerdbank.GitVersioning as a **local** tool (so CI uses the same version):
 
-```xml
-<PropertyGroup>
-  <VersionPrefix>2.0.0</VersionPrefix>
-</PropertyGroup>
+```sh
+dotnet new tool-manifest        # if .config/dotnet-tools.json doesn't exist yet
+dotnet tool install nbgv
 ```
 
-…or use `<Version>` directly. Bump this for every release, tag stable releases as `v<VersionPrefix>`, and let release branches append the RC suffix automatically.
+Commit `.config/dotnet-tools.json`. Then create `version.json` at the repo root:
+
+```jsonc
+{
+  "$schema": "https://raw.githubusercontent.com/dotnet/Nerdbank.GitVersioning/master/src/Nerdbank.GitVersioning/version.schema.json",
+  "version": "1.0.0-rc.{height}",
+  "publicReleaseRefSpec": [
+    "^refs/heads/main$",
+    "^refs/heads/release/.*$",
+    "^refs/heads/hotfix/.*$",
+    "^refs/tags/v\\d+\\.\\d+\\.\\d+$"
+  ],
+  "nugetPackageVersion": { "semVer": 2 }
+}
+```
+
+**Version-bump cadence** (matters for the stable-tag check):
+
+| Branch | `version.json` "version" |
+|--------|--------------------------|
+| `develop` | `<next-minor>.0-alpha.{height}` |
+| `release/<X.Y.Z>` | `<X>.<Y>.<Z>-rc.{height}` |
+| `master`/`main` (after release finish) | `<X>.<Y>.<Z>` |
+| `hotfix/<X.Y.Z+1>` | `<X>.<Y>.<Z+1>-rc.{height}` |
+
+`git flow release finish` does the bump-then-tag dance for you, but make sure the bump-commit lands on master *before* the tag (the tag points at the bumped commit; NBGV reads `version.json` from the checked-out commit).
 
 ### 2. NuGet Trusted Publishing policy
 
@@ -55,35 +99,50 @@ Go to **[nuget.org/account/trustedpublishing](https://www.nuget.org/account/trus
 |-------|-------|
 | Repository owner | _(your GitHub org/user)_ |
 | Repository | _(your repo name)_ |
-| Workflow file | `publish.yml` |
+| Workflow file | `ci.yml` |
 | Environment | `release` |
 
-> **Private repos:** the policy is "temporarily active" for 7 days — becomes permanent after the first successful publish. Publish within 7 days.
+> **Private repos:** the policy is "temporarily active" for 7 days — becomes permanent after the first successful publish.
 
 ### 3. GitHub repo: environment + secrets/variables
 
 **Settings → Environments → New environment → `release`**
 
-Recommended: enable **Required reviewers** to gate publishes.
+#### Deployment branch policies
 
-> ⚠️ Required reviewers on the `release` environment gate **every** publish that uses this workflow — both RC publishes (push to `release/**`) and stable publishes (tag `v*`). If you only want to gate stable publishes, either:
+Add three policies (Settings → Environments → release → Deployment branches):
+
+| Type | Pattern | Why |
+|------|---------|-----|
+| `branch` | `master` (or `main`) | Stable tag run does a `merge-base --is-ancestor` against this |
+| `branch` | `release/*` | RC publish runs from these |
+| `tag` | `v*` | **Often forgotten.** Without this, the tag-triggered run dies with `Tag v… is not allowed to deploy to release` before the approval prompt ever appears |
+
+Recommended: also enable **Required reviewers** to gate publishes (applies to both RC and stable; see split-env note below).
+
+> ⚠️ Required reviewers on the `release` environment gate **every** publish. If you only want to gate stable publishes, either:
 >
-> - split the publish job into two environments (e.g. `release-rc` without reviewers and `release-stable` with reviewers — note this requires two NuGet Trusted Publishing policies, since the policy matches on environment name), **or**
-> - skip the environment gate and rely on branch protection / tag-protection rules to control who can push `release/**` and `v*` refs.
+> - split into `release-rc` (no reviewers) and `release-stable` (reviewers) — each needs its own NuGet Trusted Publishing policy, and you'll need to set per-job `environment:` accordingly, **or**
+> - skip the reviewer gate and rely on branch / tag protection rules to control who can push `release/**` and `v*` refs.
 
 #### Environment **secret**
 
 | Name | Value |
 |------|-------|
-| `NUGET_USER` | Your nuget.org **profile name** (NOT email) |
+| `NUGET_USER` | Your nuget.org **profile name** (NOT email) of the trust-policy creator |
 
-#### Repo **variables** (Settings → Secrets and variables → Actions → Variables)
+#### Environment / repo **secrets** (Azure OIDC)
 
 | Name | Description |
 |------|-------------|
 | `AZURE_CLIENT_ID` | Client ID of the user-assigned managed identity used for signing |
 | `AZURE_TENANT_ID` | Entra tenant ID |
 | `AZURE_SUBSCRIPTION_ID` | Subscription containing the Trusted Signing account |
+
+#### Repo **variables** (Settings → Secrets and variables → Actions → Variables)
+
+| Name | Description |
+|------|-------------|
 | `TRUSTED_SIGNING_ACCOUNT` | e.g. `jc-ts-account` |
 | `TRUSTED_SIGNING_PROFILE` | e.g. `Code-Signing` |
 | `TRUSTED_SIGNING_ENDPOINT` | Region endpoint, e.g. `https://wcus.codesigning.azure.net/` |
@@ -120,28 +179,56 @@ The MI must have the **Artifact Signing Certificate Profile Signer** role scoped
 
 ## Deploying the template
 
-Copy both workflow files into your repo:
+Copy the workflow file into your repo:
 
 ```sh
 mkdir -p .github/workflows
-cp <gh-misc-tools>/agents/templates/library-nuget/.github/workflows/*.yml .github/workflows/
+cp <gh-misc-tools>/agents/templates/library-nuget/.github/workflows/ci.yml .github/workflows/
 ```
 
-Then customize:
+Then customize the `env:` block at the top of `ci.yml`:
 
-1. `ci.yml` — adjust `dotnet-version` to match your `<TargetFrameworks>`.
-2. `publish.yml` — set `PACKAGE_PROJECT` to your packable library `.csproj` if your repo has multiple projects.
+```yaml
+env:
+  PACKAGE_PROJECT: src/MyLibrary/MyLibrary.csproj      # your packable .csproj
+  SOLUTION:        src/MyLibrary.sln                   # your solution
+  STABLE_BRANCH:   main                                # main or master
+  NBGV_PROJECT_PATH: src                               # dir containing version.json (often '.' or 'src')
+```
+
+Also adjust the `dotnet-version:` lists (three places — once per job) to match your `<TargetFrameworks>`.
+
+---
+
+## Signing-cert artifact (cert rotation lifeline)
+
+Azure Trusted Signing rotates the leaf certificate every ~3 days. When it rotates, nuget.org will refuse to validate the next publish until you register the new leaf's SHA-256 fingerprint on your nuget.org account.
+
+Each successful publish run uploads:
+
+| Artifact name | Contents | Retention |
+|---------------|----------|-----------|
+| `published-<version>` | Signed `.nupkg` | 90 days |
+| `signing-cert-<version>` | Leaf `.cer` (DER) | 365 days |
+
+The cert is also attached to the GitHub Release on stable publishes, and the job summary prints subject / issuer / SHA-256 / validity. If validation fails:
+
+1. Download `signing-cert-<version>` from the run artifacts.
+2. Go to <https://www.nuget.org/account/Certificates> → upload the `.cer`.
+3. Trigger revalidation of the package on nuget.org.
+
+No more unzipping `.nupkg`s and parsing `.signature.p7s` by hand.
 
 ---
 
 ## Verification checklist
 
-- [ ] Push a commit to `develop` — CI green, nupkg artifact attached
+- [ ] Push a commit to `develop` — CI green, `nupkg-<run>` and `test-results-<run>` artifacts attached
 - [ ] Open a PR — CI runs against the merge ref
-- [ ] Push `release/X.Y.Z` branch — RC published, signed
-  - `nuget.exe verify -Signatures` shows valid Author signature with timestamp
-  - `https://www.nuget.org/packages/<id>` lists `X.Y.Z-rc.N`
-- [ ] Tag `vX.Y.Z` on `main` — stable published, signed, GitHub Release created
+- [ ] Push `release/X.Y.Z` branch — RC published, signed, `signing-cert-X.Y.Z-rc.N` artifact present
+  - `dotnet nuget verify *.nupkg` shows valid Author signature with timestamp
+  - <https://www.nuget.org/packages/{id}> lists `X.Y.Z-rc.N`
+- [ ] Tag `vX.Y.Z` on `$STABLE_BRANCH` — stable published, signed, GitHub Release created with `.nupkg` + `.cer` attached
 
 ---
 
@@ -149,9 +236,14 @@ Then customize:
 
 | Symptom | Cause | Fix |
 |---------|-------|-----|
+| `Tag v… is not allowed to deploy to release` | Release env missing `tag: v*` deployment branch policy | Add tag policy (see step 3 above) |
+| `Tag v<X.Y.Z> does not match nbgv-computed version` | `version.json` on `$STABLE_BRANCH` not bumped to `X.Y.Z` before tagging, **or** tags not in `publicReleaseRefSpec` | Bump `version.json` to the bare version (`X.Y.Z`) **and** ensure `publicReleaseRefSpec` includes `^refs/tags/v\\d+\\.\\d+\\.\\d+$`. Re-tag if necessary. |
+| `Expected RC version on release/* branch` | `version.json` on `release/*` doesn't end in `-rc` | Set `"version": "X.Y.Z-rc.{height}"` on release branches |
 | `NuGet/login` returns 403 | `id-token: write` missing | Already in template — don't remove |
-| "no matching policy" | Workflow filename mismatch | Filename on nuget.org must be exactly `publish.yml` |
+| `no matching policy` on push | Workflow filename mismatch | Filename on nuget.org must be exactly `ci.yml` |
 | `azure/login` fails | Federated credential subject doesn't match | Subject must be `repo:OWNER/REPO:environment:release` (case-sensitive) |
 | `sign` step fails with `Forbidden` | MI missing role on the Trusted Signing certificate profile | Assign `Artifact Signing Certificate Profile Signer` scoped to the certificate profile (older subscriptions may still expose the legacy alias `Trusted Signing Certificate Profile Signer`) |
-| Push fails with `409 Conflict` | Re-running same version | `--skip-duplicate` is already set; bump `VersionPrefix` |
+| nuget.org validation fails with "certificate not registered" | Trusted Signing leaf rotated | Download `signing-cert-<version>` artifact and register at <https://www.nuget.org/account/Certificates>; revalidate the package |
+| Push fails with `409 Conflict` | Re-running same version | `--skip-duplicate` is already set; bump `version.json` and retag |
 | Policy stuck "temporarily active" | Private repo, no successful publish yet | Publish within 7 days of policy creation |
+| `Node.js 20 actions are deprecated` warning | Old runner default | Already mitigated via `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24` env var; will become redundant once all referenced actions are Node24-native |
