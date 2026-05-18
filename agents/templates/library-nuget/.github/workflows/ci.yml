@@ -226,7 +226,13 @@ jobs:
       - name: Build
         env:
           CI: 'true'
-        run: dotnet build $env:SOLUTION --configuration Release --no-restore
+          VERSION: ${{ steps.version.outputs.version }}
+        # -p:Version is also stamped here (not just at pack time) so the produced
+        # DLLs carry the validated NBGV version. Otherwise --no-build at pack
+        # would ship assemblies stamped with the project default (1.0.0.0) inside
+        # a correctly-versioned nupkg — exactly the mismatch that breaks
+        # AssemblyInformationalVersion checks and binding redirects downstream.
+        run: dotnet build $env:SOLUTION --configuration Release --no-restore -p:Version="$env:VERSION"
 
       - name: Pack
         shell: bash
@@ -432,7 +438,12 @@ jobs:
       - name: Build
         env:
           CI: 'true'
-        run: dotnet build $env:SOLUTION --configuration Release --no-restore
+          VERSION: ${{ steps.version.outputs.version }}
+        # -p:Version stamps the tag-validated version into the DLLs, so the
+        # binaries packed via --no-build below match the nupkg metadata.
+        # Without this, a local-tool-only NBGV setup would ship assemblies
+        # tagged 1.0.0.0 inside a v<X.Y.Z>.nupkg.
+        run: dotnet build $env:SOLUTION --configuration Release --no-restore -p:Version="$env:VERSION"
 
       - name: Pack
         shell: bash
