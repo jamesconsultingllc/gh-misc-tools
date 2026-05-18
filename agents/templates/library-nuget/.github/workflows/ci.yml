@@ -228,11 +228,20 @@ jobs:
 
       - name: Pack
         shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
+          # -p:Version is passed explicitly so the produced nupkg matches what
+          # `Determine RC version` validated, regardless of whether NBGV's
+          # MSBuild PackageReference is wired up in the consumer's
+          # Directory.Build.props. Without this, with a local-tool-only NBGV
+          # setup, `dotnet pack` would fall back to AssemblyVersion / 1.0.0.0.
           dotnet pack "$PACKAGE_PROJECT" \
             --configuration Release \
             --no-build \
-            --output ./artifacts
+            --output ./artifacts \
+            -p:Version="$VERSION" \
+            -p:PackageVersion="$VERSION"
 
       # ----- Azure Trusted Signing -----
       # Required federated credential on the Entra app behind AZURE_CLIENT_ID:
@@ -346,7 +355,7 @@ jobs:
         with:
           name: signing-cert-${{ steps.version.outputs.version }}
           path: ./artifacts/signing-cert-*.cer
-          retention-days: 365
+          retention-days: 90  # GitHub Actions caps public-repo retention at 90 days; private repos may extend up to 400 via repo settings
 
   # ─────────────────────────────────────────────────────────────────────────
   # Stable publish — only on v* tags. Verifies tag matches version.json
@@ -425,11 +434,19 @@ jobs:
 
       - name: Pack
         shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
+          # -p:Version is passed explicitly so the produced nupkg matches the
+          # tag-validated version, even when NBGV is only installed as a local
+          # tool (no MSBuild PackageReference). Belt-and-braces vs MSBuild
+          # falling back to AssemblyVersion / 1.0.0.0.
           dotnet pack "$PACKAGE_PROJECT" \
             --configuration Release \
             --no-build \
-            --output ./artifacts
+            --output ./artifacts \
+            -p:Version="$VERSION" \
+            -p:PackageVersion="$VERSION"
 
       - name: Azure login (OIDC)
         uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
@@ -531,7 +548,7 @@ jobs:
         with:
           name: signing-cert-${{ steps.version.outputs.version }}
           path: ./artifacts/signing-cert-*.cer
-          retention-days: 365
+          retention-days: 90  # GitHub Actions caps public-repo retention at 90 days; private repos may extend up to 400 via repo settings
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2

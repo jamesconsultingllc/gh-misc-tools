@@ -64,7 +64,7 @@ dotnet new tool-manifest        # if .config/dotnet-tools.json doesn't exist yet
 dotnet tool install nbgv
 ```
 
-Commit `.config/dotnet-tools.json`. Then create `version.json` at the repo root:
+Commit `.config/dotnet-tools.json`. Then create `version.json` **alongside your `Directory.Build.props`** — typically `src/version.json` in this template's layout, or at the repo root if you ship a single-project library without a `src/` folder. The location must match `NBGV_PROJECT_PATH` in `ci.yml` (default: `src`).
 
 ```jsonc
 {
