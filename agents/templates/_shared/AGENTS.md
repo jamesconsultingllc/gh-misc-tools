@@ -315,14 +315,73 @@ All code must follow **OWASP WSTG v4.2** and address **OWASP Top 10:2025**.
 
 ## GitFlow Branching
 
-**Always create feature branches from `develop`, never from `main`.**
+**Always create feature branches from `develop`, never from `main`/`master`.**
 
 | Branch Type | Create From | Merge To | Pattern |
 |-------------|-------------|----------|---------|
 | `feature/*` | `develop` | `develop` | `feature/descriptive-name` |
 | `bugfix/*` | `develop` | `develop` | `bugfix/descriptive-name` |
-| `release/*` | `develop` | `main` + `develop` | `release/x.y.z` |
-| `hotfix/*` | `main` | `main` + `develop` | `hotfix/x.y.z` |
+| `release/*` | `develop` | `main`/`master` **+** `develop` | `release/x.y.z` |
+| `hotfix/*` | `main`/`master` | `main`/`master` **+** `develop` | `hotfix/x.y.z` |
+
+> `release/*` and `hotfix/*` **must** be merged back into **both** the stable branch and `develop`. Skipping the back-merge silently loses fixes from the next development cycle.
+
+### Reference Docs
+
+- [Atlassian GitFlow Workflow](https://www.atlassian.com/git/tutorials/comparing-workflows/gitflow-workflow) — canonical model description
+- [git-flow-next CLI](https://git-flow.sh/docs/commands/) — the helper we standardize on (installed as `git-flow` on `$PATH`)
+- [Original GitFlow blog post (Vincent Driessen)](https://nvie.com/posts/a-successful-git-branching-model/)
+
+### Tooling: `git-flow-next`
+
+Use the `git-flow-next` CLI rather than scripting the merges by hand — it enforces the model and runs the master+develop merges + tag in one command.
+
+```bash
+# one-time per repo
+git flow init --preset=classic --main=master --develop=develop --tag=v --defaults
+# (use --main=main if the stable branch is named "main")
+git flow config list   # verify
+```
+
+### Release Workflow (with `git-flow-next`)
+
+```bash
+# 1. cut release from develop
+git switch develop && git pull
+git flow release start 2.0.0
+git push -u origin release/2.0.0
+# -> CI publishes RC artifacts (e.g. 2.0.0-rc.N) from this branch
+
+# 2. (project-specific) bump any version file in the repo BEFORE finishing
+#    so the merge commit on master produces a clean, non-prerelease version.
+#    Examples: version.json (NBGV), package.json, pyproject.toml, Cargo.toml.
+#    Commit but DO NOT push to release/* — let `release finish` carry it
+#    straight to master so it never re-triggers the RC publish job with a
+#    stable-shaped version (which usually fails RC-version validation).
+
+# 3. finish the release: merges release/2.0.0 -> master, tags v2.0.0,
+#    merges release/2.0.0 -> develop, deletes the branch.
+git flow release finish 2.0.0
+git push origin master develop --follow-tags
+# -> tag push triggers the stable-publish job
+```
+
+### Hotfix Workflow
+
+```bash
+git flow hotfix start 2.0.1   # branches from master
+# fix + commit + push
+git flow hotfix finish 2.0.1  # merges to master, tags, merges to develop
+git push origin master develop --follow-tags
+```
+
+### Rules
+
+1. **Never tag from `develop`.** Tags live on `master`/`main` only — they represent shipped versions.
+2. **Never skip the back-merge to `develop`.** Run `git flow release finish` / `git flow hotfix finish` — never just merge to master and walk away.
+3. **Bump the version file before `release finish`** when the project uses a file-driven versioning tool (NBGV, semantic-release, semver in package.json, etc.). The repo's own `AGENTS.md` documents exactly which file and what the bump rule is.
+4. **One release branch at a time.** Don't open `release/2.0.0` and `release/2.1.0` in parallel — finish or abandon the first.
+5. **No squash merges on `release/*` → `master`/`develop`.** GitFlow relies on real merge commits to find the merge bases for the next back-merge.
 
 ---
 
