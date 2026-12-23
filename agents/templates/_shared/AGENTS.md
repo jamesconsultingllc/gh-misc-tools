@@ -190,13 +190,39 @@ commit. Say so plainly; do not report it as Done.
 
 ## Security Requirements (OWASP)
 
-All code must follow **OWASP WSTG v4.2** and address **OWASP Top 10:2025**.
+All code must follow **OWASP WSTG v4.2** and address **OWASP Top 10:2025**. Also:
+
+- Use the **OWASP Application Security Verification Standard (ASVS)** (5.0 at the time of writing)
+  as the checklist of security requirements. Choose the verification level that fits the risk,
+  and record it.
+- APIs also address the **OWASP API Security Top 10**.
+- Features that use LLMs or AI agents also address the **OWASP Top 10 for LLM Applications** and
+  the **OWASP Top 10 for Agentic Applications**.
 
 **References:**
 - OWASP WSTG v4.2: https://owasp.org/www-project-web-security-testing-guide/v42/
 - OWASP Top 10:2025: https://owasp.org/Top10/2025/
+- OWASP ASVS: https://asvs.owasp.org/
+- OWASP API Security Top 10: https://owasp.org/API-Security/
+- OWASP GenAI Security Project (LLM and Agentic Top 10 lists): https://genai.owasp.org/
 - **OWASP Cheat Sheet Series** (local): `${REPOS_ROOT}/owasp-cheatsheets/cheatsheets/`
 - **OWASP Cheat Sheet Series** (web): https://cheatsheetseries.owasp.org/
+
+### Least Privilege
+
+Design for the least privilege from the start, for the software and for the people and agents
+that build it:
+
+- Code, services, tokens, CI jobs, containers and cloud identities get only the access they need,
+  scoped as narrowly and for as short a time as possible.
+- Prefer short-lived credentials (for example OIDC federation) over stored secrets. Keep secrets
+  out of code, logs and generated script text.
+- CI workflows declare `permissions:` and start read-only. Grant write access only in the job that
+  needs it.
+- AI agents get only the tools, paths and network access their task needs: read-only for analysis,
+  write access only to their own worktree. No push, publish or secret access unless the task
+  needs it.
+- Fail closed: when a check cannot run, or its result is unknown, treat it as failed.
 
 ### OWASP Cheat Sheets (Consult Before Implementation)
 
@@ -251,6 +277,57 @@ All code must follow **OWASP WSTG v4.2** and address **OWASP Top 10:2025**.
 - [ ] Serialized data validated, signatures verified
 - [ ] Security events logged (auth failures, access denied)
 - [ ] Exceptions handled securely, no stack traces leaked
+- [ ] Least privilege: new tokens, identities, CI jobs and agents have only the access they need
+- [ ] ASVS requirements for the chosen level checked; API and LLM/agentic Top 10 lists checked where they apply
+
+---
+
+## Accessibility Requirements
+
+Every user interface meets **WCAG 2.2 level AA** at minimum. That covers web pages, desktop and
+mobile apps, documents, images, logos and generated content.
+
+### Automated Scan (Web Pages)
+
+- Run Deque's axe-core, for example `@axe-core/playwright` in the E2E suite, with the tags
+  `wcag2a`, `wcag2aa`, `wcag21a`, `wcag21aa` and `wcag22aa`.
+- Any violation fails the check, whatever its impact level. Fix it, or record an approved
+  exception with the reason.
+- Report each violation with its rule ID, the element and the fix.
+- A clean scan is not a pass on its own: automated tools find only part of the problems. The
+  manual checks below are always required.
+
+### Manual Checks (Every UI Change)
+
+| Check | WCAG 2.2 |
+|-------|----------|
+| Everything works with the keyboard alone, in a logical focus order | 2.1.1, 2.4.3 |
+| Focus is always visible and never hidden behind other content | 2.4.7, 2.4.11 |
+| Controls have accessible names, roles and states; images have text alternatives | 4.1.2, 1.1.1 |
+| Text contrast is at least 4.5:1, or 3:1 for large text | 1.4.3 |
+| Controls, focus indicators and meaningful graphics have at least 3:1 contrast | 1.4.11 |
+| Color is never the only way information is shown | 1.4.1 |
+| Moving content can be paused, and animation respects the reduced-motion setting | 2.2.2, 2.3.3 |
+| Content works at 200% zoom and reflows at 320 CSS px wide without scrolling in two directions | 1.4.4, 1.4.10 |
+| Pointer targets are at least 24 by 24 CSS px, or have enough space around them | 2.5.8 |
+| Anything done by dragging can also be done with a single pointer action | 2.5.7 |
+| Help appears in the same place on every page | 3.2.6 |
+| Users are not asked for the same information twice in one process | 3.3.7 |
+| Sign-in needs no cognitive test (such as remembering or transcribing), or offers another way | 3.3.8 |
+
+Reduced motion (2.3.3) is level AAA in WCAG. These rules require it anyway.
+
+### Desktop and Mobile Apps
+
+axe does not apply. Check by hand: accessible names (for example `AutomationProperties.Name` in
+XAML frameworks, or accessibility labels on mobile), keyboard navigation and visible focus, and
+contrast. Use the platform's inspector where one exists (for example Accessibility Insights for
+Windows, or the accessibility inspectors in Xcode and Android Studio).
+
+### Reporting
+
+For every UI change, report which checks were automated, which were done by hand, and which could
+not be done and why.
 
 ---
 
@@ -594,7 +671,7 @@ A review counts only if it is completed (not pending or dismissed) and its revie
 1. **Vertical Slices** — Implement features UI-to-datastore, not layer-by-layer
 2. **BDD/TDD** — Tests first, always
 3. **Security First** — Designed into every feature from the start
-4. **Accessibility** — WCAG 2.1 AA minimum, semantic HTML
+4. **Accessibility** — WCAG 2.2 AA minimum, semantic HTML (see [Accessibility Requirements](#accessibility-requirements))
 5. **Localization** — All user-facing text localizable
 6. **Mobile Responsiveness** — Mobile-first CSS approach
 7. **Documentation** — Document all public APIs
