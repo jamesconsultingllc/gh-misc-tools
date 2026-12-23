@@ -372,6 +372,10 @@ Do not push if any of these fail. Fix the failure first.
 
 ### Step 6: Commit and push
 
+If you changed no files this round, because every open thread got a written
+justification instead of a fix, skip this step and go to Step 7. There is
+nothing to commit, and the block below would print `BLOCKED`.
+
 Follow repo commit conventions:
 
 - Conventional Commits prefix (`fix:`, `feat:`, `docs:`, `chore:`, `test:`, …).
@@ -456,8 +460,9 @@ push_fix
 
 ### Step 7: Resolve every addressed thread
 
-Do this only after Step 6 printed `PUSHED`. For each thread fixed by the
-commit you just pushed, mark it resolved:
+Do this only after Step 6 printed `PUSHED`, or after you skipped Step 6
+because no files changed. For each thread fixed by the commit you just
+pushed, or answered with a posted justification, mark it resolved:
 
 ```bash
 gh api graphql -f query='mutation { resolveReviewThread(input:{threadId:"<THREAD_ID>"}) { thread { isResolved } } }'
@@ -475,7 +480,9 @@ request and produce duplicate notifications.
 
 ### Step 9: Loop, then confirm clearance
 
-Return to Step 2 with a fresh baseline timestamp after every push. When a
+Return to Step 2 with a fresh baseline timestamp after every push, and
+after a round with justifications only: Copilot then reviews the same head
+again, because Step 9 needs a review with no comments. When a
 round ends with no new comments, run this check. It reads every page of
 reviews and threads, and it rereads the head at the end. It prints `CLEAR`
 only when every condition in [When to Use](#when-to-use) holds. Anything
