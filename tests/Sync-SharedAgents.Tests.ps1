@@ -336,5 +336,46 @@ Beta rules.
             $r.Output | Should -Match 'does not match what was sent'
             $global:GhMockCalls.Key | Should -Not -Contain "POST repos/$script:Org/template-client/pulls"
         }
+
+        It 'removes the temporary request file when writing it fails' {
+            Set-RepoRoute -RemoteText "# Old`n"
+            Set-ApplyRoute
+            $global:BodyFiles = [Collections.Generic.List[string]]::new()
+            Mock Set-Content {
+                $global:BodyFiles.Add($LiteralPath[0])
+                [IO.File]::WriteAllText($LiteralPath[0], '{"ref":')
+                throw 'simulated full disk'
+            }
+            $r = Invoke-Sync -Parameters @{ Apply = $true }
+
+            $r.ExitCode | Should -Be 1
+            $r.Output | Should -Match 'template-client\s+Failed\s+.*simulated full disk'
+            @($global:GhMockCalls | Where-Object Method -ne 'GET').Count | Should -Be 0
+            $global:BodyFiles.Count | Should -Be 1
+            Test-Path -LiteralPath $global:BodyFiles[0] | Should -BeFalse
+        }
+
+        It 'reports a temporary request file it cannot remove' {
+            Set-RepoRoute -RemoteText "# Old`n"
+            Set-ApplyRoute
+            $global:BodyFiles = [Collections.Generic.List[string]]::new()
+            Mock Set-Content {
+                $global:BodyFiles.Add($LiteralPath[0])
+                Microsoft.PowerShell.Management\Set-Content @PesterBoundParameters
+            }
+            Mock Remove-Item { Microsoft.PowerShell.Management\Remove-Item @PesterBoundParameters }
+            Mock Remove-Item { throw 'simulated locked file' } -ParameterFilter { $global:BodyFiles -contains $LiteralPath[0] }
+            try {
+                $r = Invoke-Sync -Parameters @{ Apply = $true }
+
+                $r.ExitCode | Should -Be 0
+                $r.Output | Should -Match 'template-client\s+PR opened'
+                $global:BodyFiles.Count | Should -BeGreaterThan 0
+                $r.Error | Should -Match ('Could not remove the temporary file ' + [regex]::Escape($global:BodyFiles[0]))
+            }
+            finally {
+                $global:BodyFiles | Where-Object { [IO.File]::Exists($_) } | ForEach-Object { [IO.File]::Delete($_) }
+            }
+        }
     }
 }

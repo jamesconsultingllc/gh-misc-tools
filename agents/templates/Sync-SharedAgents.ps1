@@ -118,16 +118,19 @@ function Invoke-GhApi {
     )
     $arguments = @('api', '-X', $Method, $ApiPath)
     $bodyFile = $null
-    if ($Body) {
-        $bodyFile = [IO.Path]::GetTempFileName()
-        [IO.File]::WriteAllText($bodyFile, ($Body | ConvertTo-Json -Compress -Depth 5), $Utf8NoBom)
-        $arguments += @('--input', $bodyFile)
-    }
     try {
+        if ($Body) {
+            $bodyFile = [IO.Path]::GetTempFileName()
+            Set-Content -LiteralPath $bodyFile -Value ($Body | ConvertTo-Json -Compress -Depth 5) -NoNewline -Encoding utf8NoBOM
+            $arguments += @('--input', $bodyFile)
+        }
         $r = Invoke-Gh -Arguments $arguments
     }
     finally {
-        if ($bodyFile) { Remove-Item -LiteralPath $bodyFile -Force -ErrorAction SilentlyContinue }
+        if ($bodyFile -and (Test-Path -LiteralPath $bodyFile)) {
+            try { Remove-Item -LiteralPath $bodyFile -Force }
+            catch { Write-Failure "Could not remove the temporary file ${bodyFile}: $($_.Exception.Message). Delete it by hand." }
+        }
     }
     $result = [pscustomobject]@{
         Ok       = $false

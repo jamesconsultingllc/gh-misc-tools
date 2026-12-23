@@ -15,11 +15,13 @@
     The script downloads and checks all four files before it writes anything.
     If any download or check fails, nothing is written.
 
-    Missing files are created. Files that already match are left alone.
-    Files that exist and differ are not touched unless you pass -Replace.
-    With -Replace, each replaced file is first copied to
-    <name>.bak-<UTC timestamp>. If a write fails, the script undoes the
-    files it already wrote.
+    Missing files are created. A missing file that appears before the script
+    writes it is left alone, and the run fails. Files that already match are
+    left alone. Files that exist and differ are not touched unless you pass
+    -Replace. With -Replace, each replaced file is first copied to
+    <name>.bak-<UTC timestamp>. Every file is written to a temporary file
+    and then renamed into place. If a write fails, the script undoes the
+    files it already wrote and says what, if anything, it could not undo.
 
     Use -WhatIf to see the plan without writing.
 
@@ -54,7 +56,8 @@
 .NOTES
     Exit codes:
       0  Done, nothing to change, or -WhatIf.
-      1  Failed. Nothing was changed, or every change was rolled back.
+      1  Failed. Nothing was changed, or every change was rolled back. If
+         something could not be rolled back, the error output names it.
       2  Existing files differ. Nothing was written. Review the differences,
          then rerun with -Replace.
 #>
@@ -224,14 +227,36 @@ function Show-Difference {
     }
 }
 
+# Writes Bytes to Path through a temporary file in the same folder, then
+# renames it into place. With -NoOverwrite the rename fails if Path exists by
+# then, so a file that appeared after the plan was made is never replaced.
+# On failure the temporary file is removed; if that fails too, its path is
+# added to $Leftovers so the rollback can report it.
+function Write-FileSafely {
+    param([string]$Path, [byte[]]$Bytes, [switch]$NoOverwrite, $Leftovers)
+    $tmp = "$Path.tmp-$([guid]::NewGuid().ToString('N'))"
+    try {
+        Set-Content -LiteralPath $tmp -Value $Bytes -AsByteStream
+        [IO.File]::Move($tmp, $Path, -not $NoOverwrite)
+    }
+    catch {
+        $failure = $_
+        if (Test-Path -LiteralPath $tmp) {
+            try { Remove-Item -LiteralPath $tmp -Force }
+            catch { $Leftovers.Add($tmp) }
+        }
+        throw $failure
+    }
+}
+
 function Undo-Writes {
-    param($Written, $CreatedDirs)
+    param($Written, $CreatedDirs, $Leftovers)
     $ok = $true
     for ($i = $Written.Count - 1; $i -ge 0; $i--) {
         $item = $Written[$i]
         try {
             if ($item.Action -eq 'replace') {
-                Copy-Item -LiteralPath $item.Backup -Destination $item.FullPath -Force
+                Write-FileSafely -Path $item.FullPath -Bytes ([IO.File]::ReadAllBytes($item.Backup)) -Leftovers $Leftovers
             }
             else {
                 Remove-Item -LiteralPath $item.FullPath -Force
@@ -242,10 +267,25 @@ function Undo-Writes {
             Write-Failure "Could not undo $($item.Path): $($_.Exception.Message)"
         }
     }
+    foreach ($tmp in @($Leftovers)) {
+        try { Remove-Item -LiteralPath $tmp -Force }
+        catch {
+            $ok = $false
+            Write-Failure "Could not remove the temporary file ${tmp}: $($_.Exception.Message)"
+        }
+    }
     for ($i = $CreatedDirs.Count - 1; $i -ge 0; $i--) {
         $dir = $CreatedDirs[$i]
-        if ((Test-Path -LiteralPath $dir) -and -not (Get-ChildItem -LiteralPath $dir -Force)) {
-            Remove-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path -LiteralPath $dir)) { continue }
+        if (Get-ChildItem -LiteralPath $dir -Force) {
+            $ok = $false
+            Write-Failure "Could not remove the folder $dir, which this run created: it is not empty."
+            continue
+        }
+        try { Remove-Item -LiteralPath $dir -Force }
+        catch {
+            $ok = $false
+            Write-Failure "Could not remove the folder $dir, which this run created: $($_.Exception.Message)"
         }
     }
     return $ok
@@ -352,6 +392,7 @@ try {
     $stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
     $written = [Collections.Generic.List[object]]::new()
     $createdDirs = [Collections.Generic.List[string]]::new()
+    $leftovers = [Collections.Generic.List[string]]::new()
     try {
         foreach ($item in $toWrite) {
             $dir = Split-Path -Parent $item.FullPath
@@ -362,17 +403,22 @@ try {
 
             if ($item.Action -eq 'replace') {
                 $backup = "$($item.FullPath).bak-$stamp"
-                if (Test-Path -LiteralPath $backup) { throw "Backup file already exists: $backup" }
-                Copy-Item -LiteralPath $item.FullPath -Destination $backup
+                try {
+                    Write-FileSafely -Path $backup -Bytes ([IO.File]::ReadAllBytes($item.FullPath)) -NoOverwrite -Leftovers $leftovers
+                }
+                catch {
+                    if (Test-Path -LiteralPath $backup) { throw "Backup file already exists: $backup" }
+                    throw
+                }
                 $item.Backup = $backup
             }
-            $tmp = "$($item.FullPath).tmp-$([guid]::NewGuid().ToString('N'))"
-            [IO.File]::WriteAllBytes($tmp, $item.Bytes)
             try {
-                Move-Item -LiteralPath $tmp -Destination $item.FullPath -Force
+                Write-FileSafely -Path $item.FullPath -Bytes $item.Bytes -NoOverwrite:($item.Action -eq 'create') -Leftovers $leftovers
             }
             catch {
-                Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+                if ($item.Action -eq 'create' -and (Test-Path -LiteralPath $item.FullPath)) {
+                    throw "$($item.Path) appeared after the plan was made. It was left as it is."
+                }
                 throw
             }
             $written.Add($item)
@@ -380,11 +426,11 @@ try {
     }
     catch {
         Write-Failure "Write failed: $($_.Exception.Message)"
-        if (Undo-Writes -Written $written -CreatedDirs $createdDirs) {
+        if (Undo-Writes -Written $written -CreatedDirs $createdDirs -Leftovers $leftovers) {
             Write-Failure 'All changes were rolled back. Backups, if any, were kept.'
         }
         else {
-            Write-Failure 'Some changes could not be rolled back. Check the files listed above and their .bak files.'
+            Write-Failure 'Some changes could not be rolled back. Check the items listed above and any .bak files.'
         }
         exit 1
     }
