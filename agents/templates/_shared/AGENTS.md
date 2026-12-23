@@ -522,6 +522,9 @@ git flow config list   # verify
 
 ### Release Workflow (protected branches)
 
+In a private repository, get the independent review of each branch's final head before each
+`git push` below (see [Review Gates by Visibility](#review-gates-by-visibility)).
+
 ```bash
 # 1. Cut the release branch from the fetched develop tip, in its own worktree.
 git fetch origin
@@ -559,9 +562,20 @@ git tag -a v2.0.0 -m "v2.0.0" origin/main
 git push origin v2.0.0
 # -> the tag push triggers the stable-publish job
 
-# 5. Back-merge the stable branch into develop through a pull request, with a
-#    merge commit. Keep develop's own value in the version file.
-gh pr create --base develop --head main --title "Back-merge 2.0.0 into develop"
+# 5. Back-merge the stable branch into develop through a pull request. Make the
+#    merge on a short branch from the fetched develop tip, so develop keeps its
+#    own version value and nothing is written to main.
+git fetch origin
+git worktree add -b merge/2.0.0-into-develop ../myrepo-merge-2.0.0 origin/develop
+cd ../myrepo-merge-2.0.0
+git merge --no-ff --no-commit origin/main
+#    Keep develop's version file (skip this line if there is none), resolve
+#    any other conflicts, then commit the merge:
+git checkout origin/develop -- version.json
+git commit -m "Merge 2.0.0 from main into develop"
+git push -u origin merge/2.0.0-into-develop
+gh pr create --base develop --title "Back-merge 2.0.0 into develop"
+#    Merge this pull request with a merge commit, not squash.
 ```
 
 ### Hotfix Workflow
@@ -571,10 +585,13 @@ git fetch origin
 git worktree add -b hotfix/2.0.1 ../myrepo-hotfix-2.0.1 origin/main
 cd ../myrepo-hotfix-2.0.1
 # Fix with tests, commit, then bump the version file to 2.0.1 in its own commit.
+# Private repo: get the independent review of the final head first
+# (see Review Gates by Visibility).
 git push -u origin hotfix/2.0.1
 gh pr create --base main --title "Hotfix 2.0.1"
 # After it merges: an authorized maintainer tags the merged commit (as in
-# release step 4), then back-merge main into develop through a pull request.
+# release step 4). Then back-merge main into develop on a short branch from
+# origin/develop, as in release step 5.
 ```
 
 ### Rules

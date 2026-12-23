@@ -105,8 +105,10 @@ in its own commit before tagging:
 3. Tag the merged bump commit `v<X>.<Y>.<Z>` (an authorized maintainer). NBGV
    reads `version.json` from the tagged commit, and `publish-stable` checks
    that the tag equals that version.
-4. Back-merge `main` into `develop` through a pull request, keeping
-   `develop`'s own `version.json` value.
+4. Back-merge `main` into `develop` through a pull request. Make the merge on
+   a short branch from the fetched `origin/develop` (never on `main`), keep
+   `develop`'s own `version.json` value, and merge the pull request with a
+   merge commit.
 
 The shared `AGENTS.md` (GitFlow Branching) has the full release steps.
 
@@ -250,7 +252,7 @@ No more unzipping `.nupkg`s and parsing `.signature.p7s` by hand.
 
 ## Verification checklist
 
-- [ ] Push a commit to `develop` — CI green, `nupkg-<run>` and `test-results-<run>` artifacts attached
+- [ ] Merge a pull request into `develop` (or push a `feature/**` branch) — CI green, `nupkg-<run>` and `test-results-<run>` artifacts attached
 - [ ] Open a PR — CI runs against the merge ref
 - [ ] Push `release/X.Y.Z` branch — RC published, signed, `signing-cert-X.Y.Z-rc.N` artifact present
   - `dotnet nuget verify *.nupkg` shows valid Author signature with timestamp
