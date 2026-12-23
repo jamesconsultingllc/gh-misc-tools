@@ -98,6 +98,21 @@ Describe 'Sync-SharedAgents.ps1' {
             $global:GhMockCalls.Count | Should -Be 0
         }
 
+        It 'fails before reading history or calling GitHub when the shared source is <Case>' -ForEach @(
+            @{ Case = 'empty'; Text = '' }
+            @{ Case = 'only whitespace'; Text = " `r`n`t`n  `n" }
+        ) {
+            [IO.File]::WriteAllText((Join-Path $root '_shared' 'AGENTS.md'), $Text)
+            Set-RepoRoute -RemoteText $script:Shared
+            Set-ApplyRoute
+            $r = Invoke-Sync @{ Apply = $true }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match 'Cannot use .*AGENTS\.md: .*is empty'
+            $r.Output | Should -Not -Match 'Known versions'
+            $global:GhMockCalls.Count | Should -Be 0
+        }
+
         It 'reports no change when the target already matches' {
             Set-RepoRoute -RemoteText ($script:Shared -replace "`n", "`r`n")
             $r = Invoke-Sync

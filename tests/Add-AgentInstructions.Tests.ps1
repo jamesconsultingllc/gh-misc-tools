@@ -37,6 +37,20 @@ BeforeAll {
         param([hashtable]$Parameters)
         Invoke-ScriptUnderTest -Path $script:Installer -Parameters $Parameters
     }
+
+    # A folder link that needs no admin rights: a junction on Windows, a
+    # symbolic link elsewhere.
+    function New-FolderLink {
+        param([string]$Path, [string]$Target)
+        $type = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+        New-Item -ItemType $type -Path $Path -Target $Target | Out-Null
+    }
+
+    function New-OutsideFolder {
+        $path = Join-Path $TestDrive ('outside-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $path | Out-Null
+        return $path
+    }
 }
 
 Describe 'Add-AgentInstructions.ps1' {
@@ -252,6 +266,69 @@ Describe 'Add-AgentInstructions.ps1' {
             $r.Error | Should -Match 'All changes were rolled back'
             [IO.File]::ReadAllText($global:AppearingFile) | Should -BeExactly "Written by someone else`n"
             @(Get-ChildItem -LiteralPath $target -Recurse -Force).Name | Should -Be @('CLAUDE.md')
+        }
+    }
+
+    Context 'folders that become links' {
+        BeforeEach {
+            Set-TemplateRoute
+            $global:Outside = New-OutsideFolder
+            Mock Set-Content { Microsoft.PowerShell.Management\Set-Content @PesterBoundParameters }
+        }
+
+        It 'checks every destination again after confirmation and writes nothing through a new link' {
+            $global:LinkPath = Join-Path $target 'src'
+            New-Item -ItemType Directory -Path $global:LinkPath | Out-Null
+            Mock Write-Host { Microsoft.PowerShell.Utility\Write-Host @PesterBoundParameters }
+            Mock Write-Host {
+                [IO.Directory]::Delete($global:LinkPath)
+                New-FolderLink -Path $global:LinkPath -Target $global:Outside
+                Microsoft.PowerShell.Utility\Write-Host @PesterBoundParameters
+            } -ParameterFilter { "$Object" -match '^\s*create\s+\.github/copilot-instructions\.md$' }
+            $r = Invoke-Installer @{ TargetRepo = $target; Template = 'client' }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match ([regex]::Escape($global:LinkPath) + ' is a link')
+            $r.Error | Should -Match 'Nothing was written'
+            Get-ChildItem -LiteralPath $global:Outside -Force | Should -BeNullOrEmpty
+            @(Get-ChildItem -LiteralPath $target -Force).Name | Should -Be @('src')
+        }
+
+        It 'stops before writing through a folder that becomes a link during the install' {
+            $global:LinkPath = Join-Path $target '.github'
+            New-Item -ItemType Directory -Path $global:LinkPath | Out-Null
+            Mock Set-Content {
+                [IO.Directory]::Delete($global:LinkPath)
+                New-FolderLink -Path $global:LinkPath -Target $global:Outside
+                Microsoft.PowerShell.Management\Set-Content @PesterBoundParameters
+            } -ParameterFilter { $LiteralPath -like '*CLAUDE.md.tmp-*' }
+            $r = Invoke-Installer @{ TargetRepo = $target; Template = 'client' }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match ([regex]::Escape($global:LinkPath) + ' is a link')
+            $r.Error | Should -Match 'All changes were rolled back'
+            Get-ChildItem -LiteralPath $global:Outside -Force | Should -BeNullOrEmpty
+            @(Get-ChildItem -LiteralPath $target -Force).Name | Should -Be @('.github')
+        }
+
+        It 'does not roll back through a folder that became a link, and says so' {
+            $global:LinkPath = Join-Path $target 'src'
+            $global:Moved = Join-Path $TestDrive ('moved-' + [guid]::NewGuid().ToString('N'))
+            [IO.File]::WriteAllText((Join-Path $global:Outside 'AGENTS.md'), "Not ours`n")
+            Mock Set-Content {
+                [IO.Directory]::Move($global:LinkPath, $global:Moved)
+                New-FolderLink -Path $global:LinkPath -Target $global:Outside
+                throw 'simulated write failure'
+            } -ParameterFilter { $LiteralPath -like '*CLAUDE.md.tmp-*' }
+            $r = Invoke-Installer @{ TargetRepo = $target; Template = 'client' }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match ('Could not undo src/AGENTS\.md: ' + [regex]::Escape($global:LinkPath) + ' is a link')
+            $r.Error | Should -Match 'could not be rolled back'
+            $r.Error | Should -Not -Match 'All changes were rolled back'
+            [IO.File]::ReadAllText((Join-Path $global:Outside 'AGENTS.md')) | Should -BeExactly "Not ours`n"
+            Test-Path -LiteralPath (Join-Path $target 'AGENTS.md') | Should -BeFalse
+            [IO.FileInfo]::new($global:LinkPath).LinkTarget | Should -Not -BeNullOrEmpty
         }
     }
 }
