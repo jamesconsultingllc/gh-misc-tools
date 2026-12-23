@@ -385,46 +385,47 @@ Follow repo commit conventions:
 Push only to the pull request's own branch. A matching commit does not
 prove which branch you are on: several branches can point at one commit,
 and a bare `git push` publishes whatever the current branch tracks. So
-this block reads the PR's head repository and branch from GitHub, finds
-the remote whose URL is that repository, and pushes with an explicit
-refspec. It never force-pushes. Fork PRs work when you have a remote for
-the fork and may push to it.
+this block reads the PR's head repository and branch from GitHub, finds a
+remote URL in the git config that points at that repository, and pushes to
+that URL with an explicit refspec. It never force-pushes. Fork PRs work
+when you may push to the fork: the block finds a named remote for the fork,
+or the branch remote that `gh pr checkout` sets for a fork PR.
 
 It stops with `BLOCKED` before committing when GitHub returns an empty
-value, when no remote matches, or when the head branch is the base
-branch, the head repository's default branch or a protected branch. Stop
-if it prints `BLOCKED`. If the push failed, fix the cause and run the
-block again: it makes the same checks, then pushes the commit it already
-made. If fixing the cause changed files, it stops until you add them to
-that commit.
+value, when no remote matches, or when the head branch is the base branch,
+the head repository's default branch, or a branch that a ruleset lets
+change only through pull requests. Stop if it prints `BLOCKED`. If the push
+failed, fix the cause and run the block again: it makes the same checks,
+then pushes the commit it already made. If fixing the cause changed files,
+it stops until you add them to that commit.
 
 ```bash
 files=(src/example.ts src/example.test.ts)   # replace with the files you changed and checked
 push_fix() {
-  local pr_head head_branch base_branch head_repo default_branch protected
-  local want remote r url pushed now
-  { read -r pr_head; read -r head_branch; read -r base_branch; read -r head_repo; } < <(
+  local pr_head head_branch base_branch head_repo branch_uri default_branch needs_pr
+  local want url norm target pushed now
+  { read -r pr_head; read -r head_branch; read -r base_branch; read -r head_repo; read -r branch_uri; } < <(
     gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid,headRefName,baseRefName,headRepository \
-      --jq '.headRefOid, .headRefName, .baseRefName, .headRepository.nameWithOwner')
+      --jq '.headRefOid, .headRefName, .baseRefName, .headRepository.nameWithOwner, (.headRefName | @uri)')
   if [ -z "$pr_head" ] || [ -z "$head_branch" ] || [ -z "$base_branch" ] || [ -z "$head_repo" ]; then
     echo "BLOCKED: cannot read the head of PR $PR. This run did not commit or push."; return 1
   fi
   default_branch=$(gh api "repos/$head_repo" --jq .default_branch)
-  protected=$(gh api "repos/$head_repo/branches/$head_branch" --jq .protected)
+  needs_pr=$(gh api "repos/$head_repo/rules/branches/$branch_uri?per_page=100" \
+    --jq '[.[] | select(.type == "pull_request")] | length')
   if [ -z "$default_branch" ] || [ "$head_branch" = "$base_branch" ] ||
-     [ "$head_branch" = "$default_branch" ] || [ "$protected" != false ]; then
-    echo "BLOCKED: '$head_branch' in $head_repo is a base, default or protected branch, or GitHub did not say. This run did not commit or push."; return 1
+     [ "$head_branch" = "$default_branch" ] || [ "$needs_pr" != 0 ]; then
+    echo "BLOCKED: '$head_branch' in $head_repo is the base branch, the default branch or a pull-request-only branch, or GitHub did not say. This run did not commit or push."; return 1
   fi
   want=$(printf '%s' "$head_repo" | tr '[:upper:]' '[:lower:]')
-  remote=
-  for r in $(git remote); do
-    url=$(git config --get "remote.$r.pushurl" || git config --get "remote.$r.url")
-    url=$(printf '%s' "$url" | tr '[:upper:]' '[:lower:]'); url=${url%/}; url=${url%.git}
-    case "$url" in
-      "https://github.com/$want" | "git@github.com:$want" | "ssh://git@github.com/$want") remote=$r; break ;;
+  target=
+  while read -r _ url; do
+    norm=$(printf '%s' "$url" | tr '[:upper:]' '[:lower:]'); norm=${norm%/}; norm=${norm%.git}
+    case "$norm" in
+      "https://github.com/$want" | "git@github.com:$want" | "ssh://git@github.com/$want") target=$url; break ;;
     esac
-  done
-  if [ -z "$remote" ]; then
+  done < <(git config --get-regexp '^(remote\..*\.(push)?url|branch\..*\.(pushremote|remote))$')
+  if [ -z "$target" ]; then
     echo "BLOCKED: no remote points at $head_repo. Add one (git remote add <name> https://github.com/$head_repo.git), then run this block again. This run did not commit or push."; return 1
   fi
   if [ "$(git rev-parse HEAD)" = "$pr_head" ]; then
@@ -436,7 +437,7 @@ push_fix() {
   elif [ "$(git rev-parse -q --verify HEAD^)" != "$pr_head" ] || [ -n "$(git status --porcelain -- "${files[@]}")" ]; then
     echo "BLOCKED: HEAD must be the head of PR $PR ($pr_head), or one commit on top of it with nothing left uncommitted in your files. To add later changes to that commit: git add -- \"\${files[@]}\" && git commit --amend --no-edit"; return 1
   fi
-  git push "$remote" "HEAD:refs/heads/$head_branch" ||
+  git push "$target" "HEAD:refs/heads/$head_branch" ||
     { echo "BLOCKED: the push failed. The commit is only local. Fix the cause, then run this block again. If the fix changed files, add them to the commit first."; return 1; }
   pushed=$(git rev-parse HEAD)
   for _ in 1 2 3 4 5; do
