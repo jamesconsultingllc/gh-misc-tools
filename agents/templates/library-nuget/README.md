@@ -32,6 +32,34 @@ Every job starts read-only. No checkout keeps the token in `.git/config` (`persi
 | `publish-stable` | Tag `v*` | Same as `publish-rc` | Same as `publish-rc` |
 | `github-release` | After `publish-stable` succeeds | `contents: write` only. It checks out nothing and runs no repository code | None. It downloads the signed package and certificate artifacts |
 
+### Runners
+
+| Repository | Where jobs run |
+|------------|----------------|
+| Public | GitHub-hosted runners, the defaults in `ci.yml` (`ubuntu-latest` and `windows-latest`). They are free for public repositories and start clean for every job. |
+| Private | Self-hosted runners where it is safe, because hosted minutes are billed. Set the repository variables `LINUX_RUNNER` and `WINDOWS_RUNNER` to a JSON runner label, for example `["self-hosted","linux"]`. |
+
+Exceptions, whatever the variables say:
+
+- Pull requests from forks always run on a GitHub-hosted runner, because they run untrusted code.
+- `publish-rc` and `publish-stable` get a token that can sign and publish. Point `WINDOWS_RUNNER` at a self-hosted runner only if it is dedicated to trusted release jobs (ephemeral, or running nothing else). Otherwise leave it unset, and say why in a comment next to `runs-on`.
+
+### Tool versions
+
+`ci.yml` pins its tools. Each version was read from its official source before it was pinned: the
+.NET release index for the SDK, and nuget.org for the tools.
+
+| Tool | Version | Where |
+|------|---------|-------|
+| .NET SDK | `10.0.x` (LTS) | `dotnet-version:` in each job. It builds older target frameworks too. .NET 8 and 9 reached end of support on 10 November 2026; add a runtime only if you must still test on one |
+| SonarScanner for .NET | `12.2.0` | `SONAR_SCANNER_VERSION` |
+| Sign CLI (Microsoft, `github.com/dotnet/sign`) | `0.9.1-beta.26608.1` | `SIGN_CLI_VERSION` |
+| NBGV | `3.10.94` | your `.config/dotnet-tools.json` |
+
+Microsoft's Sign CLI has no stable release yet, so the template pins an exact Microsoft build. The
+stable `sign` 1.x package on nuget.org is a different author's tool. Never install `sign` without an
+exact `--version`. `--prerelease` alone also picks that package, because 1.x is the highest version.
+
 ---
 
 ## Trigger model (GitFlow Pattern B)
@@ -76,7 +104,7 @@ Install Nerdbank.GitVersioning as a **local** tool (so CI uses the same version)
 
 ```sh
 dotnet new tool-manifest        # if .config/dotnet-tools.json doesn't exist yet
-dotnet tool install nbgv
+dotnet tool install nbgv --version 3.10.94
 ```
 
 Commit `.config/dotnet-tools.json`. Then create `version.json` **alongside your `Directory.Build.props`** — typically `src/version.json` in this template's layout, or at the repo root if you ship a single-project library without a `src/` folder. The location must match `NBGV_PROJECT_PATH` in `ci.yml` (default: `src`). The `$schema` below is the raw form of the upstream [version.schema.json](https://github.com/dotnet/Nerdbank.GitVersioning/blob/main/src/NerdBank.GitVersioning/version.schema.json).
@@ -175,10 +203,15 @@ Recommended: also enable **Required reviewers** to gate publishes (applies to bo
 
 | Name | Description |
 |------|-------------|
-| `TRUSTED_SIGNING_ACCOUNT` | e.g. `jc-ts-account` |
-| `TRUSTED_SIGNING_PROFILE` | e.g. `Code-Signing` |
+| `TRUSTED_SIGNING_ACCOUNT` | Signing account name, e.g. `my-signing-account` |
+| `TRUSTED_SIGNING_PROFILE` | Certificate profile name, e.g. `my-certificate-profile` |
 | `TRUSTED_SIGNING_ENDPOINT` | Region endpoint, e.g. `https://wcus.codesigning.azure.net/` |
-| `SIGN_TOOL_VERSION` | _(optional)_ Override the pinned `dotnet sign` version |
+| `LINUX_RUNNER` | _(optional, private repos)_ JSON runner label for `build-test` and `github-release` (see [Runners](#runners)) |
+| `WINDOWS_RUNNER` | _(optional, private repos)_ JSON runner label for the publish jobs (see [Runners](#runners)) |
+
+The signing variables keep the service's former name (Trusted Signing). The workflow passes them to
+the Sign CLI's `code artifact-signing` command. The Sign CLI version is pinned in `ci.yml`
+(`SIGN_CLI_VERSION`); there is no override variable.
 
 > **Region note:** The `TRUSTED_SIGNING_ENDPOINT` host must match the region of the Trusted Signing account
 > (e.g. `eus`, `wus2`, `wcus`). Wrong region → `403 Forbidden` from the signing endpoint.
@@ -193,7 +226,7 @@ Recommended: also enable **Required reviewers** to gate publishes (applies to bo
 
 ### 4. Azure: federated credential on the signing managed identity
 
-On the user-assigned managed identity (e.g. `jc-azure-signing-mi`):
+On the user-assigned managed identity (e.g. `my-signing-identity`):
 
 | Field | Value |
 |-------|-------|
@@ -228,7 +261,9 @@ env:
   NBGV_PROJECT_PATH: src                               # dir containing version.json (often '.' or 'src')
 ```
 
-Also adjust the `dotnet-version:` lists (three places — once per job) to match your `<TargetFrameworks>`.
+The .NET 10 SDK in `dotnet-version:` builds every target framework in `<TargetFrameworks>`. Add a
+runtime there only if you must run tests on an older target (see [Tool versions](#tool-versions)). If
+the repository is private, also read [Runners](#runners).
 
 ---
 
@@ -289,4 +324,5 @@ No more unzipping `.nupkg`s and parsing `.signature.p7s` by hand.
 | **Create GitHub Release** fails with `403` | The organization or repository limits the workflow token to read | Allow the `github-release` job to write contents, or create the release by hand from the `published-<version>` artifact. The package is already on nuget.org |
 | Push fails with `409 Conflict` | Re-running same version | `--skip-duplicate` is already set; bump `version.json` and retag |
 | Policy stuck "temporarily active" | Private repo, no successful publish yet | Publish within 7 days of policy creation |
-| `Node.js 20 actions are deprecated` warning | Old runner default | Already mitigated via `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24` env var; will become redundant once all referenced actions are Node24-native |
+| `Node.js 20 actions are deprecated` warning | An action still declares Node.js 20 (`Azure/login` 2.3.2 does) | Already handled by the `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24` env var; remove it once every action declares node24 |
+| Sign step prints `The trusted-signing command is obsolete` | An old workflow copy calls `sign code trusted-signing` | Use `sign code artifact-signing` with the `--artifact-signing-*` switches, as `ci.yml` does |

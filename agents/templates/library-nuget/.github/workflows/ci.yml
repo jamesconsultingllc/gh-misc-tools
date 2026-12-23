@@ -13,10 +13,23 @@ name: CI
 #                                                            (tag must equal version.json AND commit must be reachable
 #                                                             from $STABLE_BRANCH)
 #
+# Runners:
+#   Public repository: keep the GitHub-hosted runners (the defaults below).
+#   Private repository: hosted minutes are billed, so use self-hosted runners
+#   where it is safe. Set these repository variables to a JSON runner label:
+#     LINUX_RUNNER    e.g. ["self-hosted","linux"]    build-test, github-release
+#     WINDOWS_RUNNER  e.g. ["self-hosted","windows"]  publish-rc, publish-stable
+#   Exceptions:
+#     - Pull requests from forks always use GitHub-hosted runners: they run
+#       untrusted code.
+#     - The publish jobs get a token that can sign and publish. Point
+#       WINDOWS_RUNNER at a self-hosted runner only if it is dedicated to
+#       trusted release jobs (ephemeral, or running nothing else).
+#
 # Prerequisites:
 #   - Nerdbank.GitVersioning (NBGV) installed as a local tool. Run once:
 #       dotnet new tool-manifest
-#       dotnet tool install nbgv
+#       dotnet tool install nbgv --version 3.10.94
 #     and commit `.config/dotnet-tools.json`.
 #   - `version.json` in the directory referenced by $NBGV_PROJECT_PATH (default
 #     `src/`, matching the rest of the template's paths; set to `.` if you want
@@ -67,8 +80,17 @@ env:
   NBGV_PROJECT_PATH: src
   # -------------------------------------------------------------------------
 
-  # Run JavaScript-based actions on Node.js 24 now (default starting June 2026).
-  # Silences the "Node.js 20 actions are deprecated" warning on the runner.
+  # Tool versions, read from nuget.org before pinning. Change them on purpose,
+  # in their own commit.
+  SONAR_SCANNER_VERSION: 12.2.0
+  # Microsoft's Sign CLI (github.com/dotnet/sign) has no stable release yet,
+  # so this pins an exact Microsoft build. The stable "sign" 1.x package on
+  # nuget.org is a different author's tool: never install "sign" without
+  # an exact --version.
+  SIGN_CLI_VERSION: 0.9.1-beta.26608.1
+
+  # Azure/login 2.3.2 still declares Node.js 20. This runs it on Node.js 24.
+  # Remove it once every action here declares node24.
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
 
 jobs:
@@ -77,7 +99,8 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────
   build-test:
     name: Build, Test, Analyze
-    runs-on: ubuntu-latest
+    # Fork pull requests run untrusted code: always on a GitHub-hosted runner.
+    runs-on: ${{ fromJSON((github.event.pull_request.head.repo.fork && '"ubuntu-latest"') || vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     permissions:
       contents: read
     env:
@@ -89,23 +112,22 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0  # NBGV + Sonar both need full history
           persist-credentials: false
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          # List every TFM the library multi-targets so the SDK is available.
-          # Adjust to match <TargetFrameworks> in your .csproj.
-          dotnet-version: |
-            8.0.x
-            9.0.x
+          # The .NET 10 SDK (LTS) builds every older target framework. To also
+          # run tests on an older target, add its runtime here. .NET 8 and 9
+          # reached end of support on 10 November 2026.
+          dotnet-version: 10.0.x
 
       - name: Setup Java (Sonar scanner requires JRE)
         if: env.RUN_SONAR == 'true'
-        uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '17'
@@ -115,7 +137,7 @@ jobs:
 
       - name: Install Sonar scanner
         if: env.RUN_SONAR == 'true'
-        run: dotnet tool install --global dotnet-sonarscanner
+        run: dotnet tool install dotnet-sonarscanner --version "$SONAR_SCANNER_VERSION" --tool-path "$RUNNER_TEMP/dotnet-tools"
 
       - name: Begin Sonar analysis
         if: env.RUN_SONAR == 'true'
@@ -124,7 +146,7 @@ jobs:
           SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
           SONAR_ORG: ${{ vars.SONAR_ORG }}
         run: |
-          dotnet sonarscanner begin \
+          "$RUNNER_TEMP/dotnet-tools/dotnet-sonarscanner" begin \
             /k:"$SONAR_PROJECT_KEY" \
             /o:"$SONAR_ORG" \
             /d:sonar.host.url="https://sonarcloud.io" \
@@ -148,7 +170,8 @@ jobs:
         if: env.RUN_SONAR == 'true'
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-        run: dotnet sonarscanner end /d:sonar.token="$SONAR_TOKEN"
+        run: |
+          "$RUNNER_TEMP/dotnet-tools/dotnet-sonarscanner" end /d:sonar.token="$SONAR_TOKEN"
 
       - name: Pack (preview, for artifact only)
         # CI suffix prevents accidental consumption of an unpublished build.
@@ -161,7 +184,7 @@ jobs:
             -p:VersionSuffix="ci.$GITHUB_RUN_NUMBER"
 
       - name: Upload nupkg artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nupkg-${{ github.run_number }}
           path: |
@@ -170,7 +193,7 @@ jobs:
 
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-results-${{ github.run_number }}
           path: '**/TestResults/**/*.trx'
@@ -183,7 +206,7 @@ jobs:
     name: Sign & Publish RC
     needs: build-test
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
-    runs-on: windows-latest  # Trusted Signing CLI calls Windows-only APIs.
+    runs-on: ${{ fromJSON(vars.WINDOWS_RUNNER || '"windows-latest"') }}  # The Sign CLI calls Windows-only APIs.
     environment: release
 
     permissions:
@@ -192,17 +215,15 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0  # all branches and tags; the stable job checks ancestry
           persist-credentials: false
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: |
-            8.0.x
-            9.0.x
+          dotnet-version: 10.0.x   # also the runtime the Sign CLI needs (net10.0)
 
       - name: Restore tools
         run: dotnet tool restore
@@ -261,31 +282,31 @@ jobs:
       #   Issuer:   https://token.actions.githubusercontent.com
       #   Audience: api://AzureADTokenExchange
       - name: Azure login (OIDC)
-        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
+        uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      - name: Install dotnet sign
+      - name: Install Sign CLI
         shell: pwsh
-        env:
-          SIGN_TOOL_VERSION: ${{ vars.SIGN_TOOL_VERSION || '0.9.1-beta.24469.1' }}
-        run: dotnet tool install --global sign --version "$env:SIGN_TOOL_VERSION"
+        run: dotnet tool install sign --version "$env:SIGN_CLI_VERSION" --tool-path "$env:RUNNER_TEMP\dotnet-tools"
 
       - name: Sign nupkg(s)
         shell: pwsh
         env:
-          TRUSTED_SIGNING_ENDPOINT: ${{ vars.TRUSTED_SIGNING_ENDPOINT }}
-          TRUSTED_SIGNING_ACCOUNT: ${{ vars.TRUSTED_SIGNING_ACCOUNT }}
-          TRUSTED_SIGNING_PROFILE: ${{ vars.TRUSTED_SIGNING_PROFILE }}
+          # The repository variables keep the service's former name.
+          SIGNING_ENDPOINT: ${{ vars.TRUSTED_SIGNING_ENDPOINT }}
+          SIGNING_ACCOUNT: ${{ vars.TRUSTED_SIGNING_ACCOUNT }}
+          SIGNING_PROFILE: ${{ vars.TRUSTED_SIGNING_PROFILE }}
         run: |
-          sign code trusted-signing `
-            --trusted-signing-endpoint "$env:TRUSTED_SIGNING_ENDPOINT" `
-            --trusted-signing-account "$env:TRUSTED_SIGNING_ACCOUNT" `
-            --trusted-signing-certificate-profile "$env:TRUSTED_SIGNING_PROFILE" `
+          & "$env:RUNNER_TEMP\dotnet-tools\sign.exe" code artifact-signing `
+            --artifact-signing-endpoint "$env:SIGNING_ENDPOINT" `
+            --artifact-signing-account "$env:SIGNING_ACCOUNT" `
+            --artifact-signing-certificate-profile "$env:SIGNING_PROFILE" `
             --base-directory "$(Get-Location)\artifacts" `
             "*.nupkg"
+          if ($LASTEXITCODE -ne 0) { throw "Signing failed with exit code $LASTEXITCODE." }
 
       - name: Extract signing leaf cert
         id: extract-cert
@@ -337,7 +358,7 @@ jobs:
       # push because this certificate is not registered, the run still has the
       # .cer file needed to register it.
       - name: Upload signing certificate artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signing-cert-${{ steps.version.outputs.version }}
           path: ./artifacts/signing-cert-*.cer
@@ -415,7 +436,7 @@ jobs:
           printf '%s\n' "${summary//@VERSION@/$VERSION}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload signed package artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: published-${{ steps.version.outputs.version }}
           path: |
@@ -431,7 +452,7 @@ jobs:
     name: Sign & Publish Stable
     needs: build-test
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    runs-on: windows-latest
+    runs-on: ${{ fromJSON(vars.WINDOWS_RUNNER || '"windows-latest"') }}
     environment: release
 
     permissions:
@@ -443,17 +464,15 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0  # all branches and tags; the stable job checks ancestry
           persist-credentials: false
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: |
-            8.0.x
-            9.0.x
+          dotnet-version: 10.0.x   # also the runtime the Sign CLI needs (net10.0)
 
       - name: Restore tools
         run: dotnet tool restore
@@ -525,31 +544,31 @@ jobs:
             -p:PackageVersion="$VERSION"
 
       - name: Azure login (OIDC)
-        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
+        uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      - name: Install dotnet sign
+      - name: Install Sign CLI
         shell: pwsh
-        env:
-          SIGN_TOOL_VERSION: ${{ vars.SIGN_TOOL_VERSION || '0.9.1-beta.24469.1' }}
-        run: dotnet tool install --global sign --version "$env:SIGN_TOOL_VERSION"
+        run: dotnet tool install sign --version "$env:SIGN_CLI_VERSION" --tool-path "$env:RUNNER_TEMP\dotnet-tools"
 
       - name: Sign nupkg(s)
         shell: pwsh
         env:
-          TRUSTED_SIGNING_ENDPOINT: ${{ vars.TRUSTED_SIGNING_ENDPOINT }}
-          TRUSTED_SIGNING_ACCOUNT: ${{ vars.TRUSTED_SIGNING_ACCOUNT }}
-          TRUSTED_SIGNING_PROFILE: ${{ vars.TRUSTED_SIGNING_PROFILE }}
+          # The repository variables keep the service's former name.
+          SIGNING_ENDPOINT: ${{ vars.TRUSTED_SIGNING_ENDPOINT }}
+          SIGNING_ACCOUNT: ${{ vars.TRUSTED_SIGNING_ACCOUNT }}
+          SIGNING_PROFILE: ${{ vars.TRUSTED_SIGNING_PROFILE }}
         run: |
-          sign code trusted-signing `
-            --trusted-signing-endpoint "$env:TRUSTED_SIGNING_ENDPOINT" `
-            --trusted-signing-account "$env:TRUSTED_SIGNING_ACCOUNT" `
-            --trusted-signing-certificate-profile "$env:TRUSTED_SIGNING_PROFILE" `
+          & "$env:RUNNER_TEMP\dotnet-tools\sign.exe" code artifact-signing `
+            --artifact-signing-endpoint "$env:SIGNING_ENDPOINT" `
+            --artifact-signing-account "$env:SIGNING_ACCOUNT" `
+            --artifact-signing-certificate-profile "$env:SIGNING_PROFILE" `
             --base-directory "$(Get-Location)\artifacts" `
             "*.nupkg"
+          if ($LASTEXITCODE -ne 0) { throw "Signing failed with exit code $LASTEXITCODE." }
 
       - name: Extract signing leaf cert
         id: extract-cert
@@ -599,7 +618,7 @@ jobs:
 
       # Upload the public certificate BEFORE pushing (see the RC job).
       - name: Upload signing certificate artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signing-cert-${{ steps.version.outputs.version }}
           path: ./artifacts/signing-cert-*.cer
@@ -671,7 +690,7 @@ jobs:
           printf '%s\n' "${summary//@VERSION@/$VERSION}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload signed package artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: published-${{ steps.version.outputs.version }}
           path: |
@@ -687,7 +706,7 @@ jobs:
   github-release:
     name: Create GitHub Release
     needs: publish-stable
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     permissions:
       contents: write   # Create the release and upload its files.
 
@@ -705,7 +724,7 @@ jobs:
           path: ./artifacts
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           tag_name: v${{ needs.publish-stable.outputs.version }}
           generate_release_notes: true
