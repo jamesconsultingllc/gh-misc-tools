@@ -37,11 +37,13 @@ Every job starts read-only. No checkout keeps the token in `.git/config` (`persi
 | Repository | Where jobs run |
 |------------|----------------|
 | Public | GitHub-hosted runners, the defaults in `ci.yml` (`ubuntu-latest` and `windows-latest`). They are free for public repositories and start clean for every job. |
-| Private | Self-hosted runners where it is safe, because hosted minutes are billed. Set the repository variables `LINUX_RUNNER` and `WINDOWS_RUNNER` to a JSON runner label, for example `["self-hosted","linux"]`. |
+| Private | Self-hosted runners where it is safe, because hosted minutes are billed. Set the repository variable `LINUX_RUNNER` (for `build-test`) or `WINDOWS_RUNNER` (for the publish jobs) to a JSON runner label, for example `["self-hosted","linux"]`. |
 
 Exceptions, whatever the variables say:
 
-- Pull requests from forks always run on a GitHub-hosted runner, because they run untrusted code.
+- A pull request whose branch is not in this repository always runs on a GitHub-hosted runner, because it runs untrusted code. That covers forks, and a pull request whose source repository was deleted.
+- `github-release` always runs on a GitHub-hosted runner. It holds the only token that can write releases, and a shared self-hosted runner may have run pull request code in `build-test` first.
+- `build-test` on a self-hosted runner still runs code from every branch and same-repository pull request, including dependency updates. Give that runner no secrets and do not share it with the publish jobs.
 - `publish-rc` and `publish-stable` get a token that can sign and publish. Point `WINDOWS_RUNNER` at a self-hosted runner only if it is dedicated to trusted release jobs (ephemeral, or running nothing else). Otherwise leave it unset, and say why in a comment next to `runs-on`.
 
 ### Tool versions
@@ -206,7 +208,7 @@ Recommended: also enable **Required reviewers** to gate publishes (applies to bo
 | `TRUSTED_SIGNING_ACCOUNT` | Signing account name, e.g. `my-signing-account` |
 | `TRUSTED_SIGNING_PROFILE` | Certificate profile name, e.g. `my-certificate-profile` |
 | `TRUSTED_SIGNING_ENDPOINT` | Region endpoint, e.g. `https://wcus.codesigning.azure.net/` |
-| `LINUX_RUNNER` | _(optional, private repos)_ JSON runner label for `build-test` and `github-release` (see [Runners](#runners)) |
+| `LINUX_RUNNER` | _(optional, private repos)_ JSON runner label for `build-test` (see [Runners](#runners)) |
 | `WINDOWS_RUNNER` | _(optional, private repos)_ JSON runner label for the publish jobs (see [Runners](#runners)) |
 
 The signing variables keep the service's former name (Trusted Signing). The workflow passes them to

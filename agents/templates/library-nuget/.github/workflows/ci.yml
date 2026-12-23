@@ -17,11 +17,15 @@ name: CI
 #   Public repository: keep the GitHub-hosted runners (the defaults below).
 #   Private repository: hosted minutes are billed, so use self-hosted runners
 #   where it is safe. Set these repository variables to a JSON runner label:
-#     LINUX_RUNNER    e.g. ["self-hosted","linux"]    build-test, github-release
+#     LINUX_RUNNER    e.g. ["self-hosted","linux"]    build-test
 #     WINDOWS_RUNNER  e.g. ["self-hosted","windows"]  publish-rc, publish-stable
 #   Exceptions:
-#     - Pull requests from forks always use GitHub-hosted runners: they run
-#       untrusted code.
+#     - A pull request whose branch is not in this repository (a fork, or a
+#       deleted source repository) always uses a GitHub-hosted runner: it
+#       runs untrusted code.
+#     - github-release always uses a GitHub-hosted runner. It holds the only
+#       token that can write releases, and a shared self-hosted runner may
+#       have run pull request code in build-test first.
 #     - The publish jobs get a token that can sign and publish. Point
 #       WINDOWS_RUNNER at a self-hosted runner only if it is dedicated to
 #       trusted release jobs (ephemeral, or running nothing else).
@@ -99,8 +103,9 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────
   build-test:
     name: Build, Test, Analyze
-    # Fork pull requests run untrusted code: always on a GitHub-hosted runner.
-    runs-on: ${{ fromJSON((github.event.pull_request.head.repo.fork && '"ubuntu-latest"') || vars.LINUX_RUNNER || '"ubuntu-latest"') }}
+    # A pull request from outside this repository runs untrusted code: always
+    # on a GitHub-hosted runner. A missing source repository counts as outside.
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && '"ubuntu-latest"') || vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     permissions:
       contents: read
     env:
@@ -706,7 +711,10 @@ jobs:
   github-release:
     name: Create GitHub Release
     needs: publish-stable
-    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
+    # GitHub-hosted on purpose, even in a private repository: this job holds
+    # the only token that can write releases, and a shared self-hosted runner
+    # may have run pull request code in build-test first.
+    runs-on: ubuntu-latest
     permissions:
       contents: write   # Create the release and upload its files.
 
