@@ -384,29 +384,45 @@ Follow repo commit conventions:
 
 The checkout must be the pull request's head commit. Otherwise the push
 lands on another branch, and the pull request never gets the fix. This
-block commits and pushes only from the PR head, then checks that the PR
-now points at the pushed commit. Stop if it prints `BLOCKED`.
+block commits only on top of the PR head, pushes, then checks that the PR
+now points at the pushed commit. Stop if it prints `BLOCKED`. If the push
+failed, fix the cause and run the block again: it pushes the commit it
+already made instead of committing again.
 
 ```bash
 files=(src/example.ts src/example.test.ts)   # replace with the files you changed and checked
 pr_head=$(gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid -q .headRefOid)
-if [ -z "$pr_head" ] || [ "$(git rev-parse HEAD)" != "$pr_head" ]; then
-  echo "BLOCKED: this checkout is not the head of PR $PR (${pr_head:-unknown}). Check out its head branch first."
-elif ! { git status --short &&               # confirm exactly which files changed
-         git add -- "${files[@]}" &&
-         git diff --cached --stat &&         # confirm what will be committed
-         git commit -m "fix(<scope>): address Copilot round <N> (<short summary>)" &&
-         git push; }; then
-  echo "BLOCKED: the commit or the push failed."
+ready=false
+if [ -z "$pr_head" ]; then
+  echo "BLOCKED: cannot read the head of PR $PR."
+elif [ "$(git rev-parse HEAD)" = "$pr_head" ]; then
+  if git status --short &&               # confirm exactly which files changed
+     git add -- "${files[@]}" &&
+     git diff --cached --stat &&         # confirm what will be committed
+     git commit -m "fix(<scope>): address Copilot round <N> (<short summary>)"; then
+    ready=true
+  else
+    echo "BLOCKED: the commit failed. Nothing was pushed."
+  fi
+elif [ "$(git rev-parse HEAD^)" = "$pr_head" ]; then
+  echo "Pushing the commit from the earlier attempt: $(git rev-parse HEAD)"
+  ready=true
 else
-  pushed=$(git rev-parse HEAD)
-  for _ in 1 2 3 4 5; do
-    now=$(gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid -q .headRefOid)
-    [ "$now" = "$pushed" ] && break
-    sleep 3
-  done
-  if [ "$now" = "$pushed" ]; then echo "PUSHED: PR $PR is at $pushed"
-  else echo "BLOCKED: PR $PR is at ${now:-unknown}, not $pushed. The push did not reach the PR."; fi
+  echo "BLOCKED: this checkout is not the head of PR $PR ($pr_head). Check out its head branch first."
+fi
+if [ "$ready" = true ]; then
+  if ! git push; then
+    echo "BLOCKED: the push failed. The commit is only local. Fix the cause, then run this block again."
+  else
+    pushed=$(git rev-parse HEAD)
+    for _ in 1 2 3 4 5; do
+      now=$(gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid -q .headRefOid)
+      [ "$now" = "$pushed" ] && break
+      sleep 3
+    done
+    if [ "$now" = "$pushed" ]; then echo "PUSHED: PR $PR is at $pushed"
+    else echo "BLOCKED: PR $PR is at ${now:-unknown}, not $pushed. The push did not reach the PR."; fi
+  fi
 fi
 ```
 

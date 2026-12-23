@@ -355,6 +355,10 @@ jobs:
       - name: Push to nuget.org
         id: push
         shell: bash
+        env:
+          # NuGet's messages follow the UI language. English keeps the
+          # "already exists at feed" check below working on any runner.
+          DOTNET_CLI_UI_LANGUAGE: en
         run: |
           set -euo pipefail
           # `dotnet nuget push` does not expand globs and bash does not
@@ -379,6 +383,7 @@ jobs:
             # feed" when nuget.org already has this version.
             if grep -q 'already exists at feed' "$log"; then skipped+=("${pkg##*/}"); else pushed+=("${pkg##*/}"); fi
           done
+          echo "skipped=${#skipped[@]}" >> "$GITHUB_OUTPUT"
           {
             echo '## nuget.org push'
             echo
@@ -613,6 +618,10 @@ jobs:
       - name: Push to nuget.org
         id: push
         shell: bash
+        env:
+          # NuGet's messages follow the UI language. English keeps the
+          # "already exists at feed" check below working on any runner.
+          DOTNET_CLI_UI_LANGUAGE: en
         run: |
           set -euo pipefail
           mapfile -t NUPKGS < <(compgen -G "./artifacts/*.nupkg" || true)
@@ -632,6 +641,7 @@ jobs:
             # feed" when nuget.org already has this version.
             if grep -q 'already exists at feed' "$log"; then skipped+=("${pkg##*/}"); else pushed+=("${pkg##*/}"); fi
           done
+          echo "skipped=${#skipped[@]}" >> "$GITHUB_OUTPUT"
           {
             echo '## nuget.org push'
             echo
@@ -641,6 +651,7 @@ jobs:
             fi
             if [ "${#skipped[@]}" -gt 0 ]; then
               echo "nuget.org already had: ${skipped[*]}. Nothing new was pushed for them. This run signed new copies, which are not the files nuget.org serves."
+              echo 'No GitHub Release is created from this run, because these copies are not the files nuget.org serves. If the release is missing, create it by hand.'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -676,6 +687,9 @@ jobs:
           retention-days: 90
 
       - name: Create GitHub Release
+        # Only from the run that pushed every package. A skipped package was
+        # signed again here, so these files are not the ones nuget.org serves.
+        if: steps.push.outputs.skipped == '0'
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: v${{ steps.version.outputs.version }}
