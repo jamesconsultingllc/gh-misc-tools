@@ -130,7 +130,10 @@ What the script does:
    `src/AGENTS.md`, `CLAUDE.md` and `.github/copilot-instructions.md`.
    If any download fails, or a file is empty, it stops. Nothing is written.
 3. Checks each destination. It refuses links, and folders where a file
-   should be.
+   should be. It checks them again after you confirm, and again right before
+   each folder it creates, each backup, each write and each rollback step, so
+   a folder that is swapped for a link while it waits is never written
+   through.
 4. Creates missing files and leaves matching files alone. If a file exists
    and differs, it shows the differences and stops without writing anything
    (exit code 2). Rerun with `-Replace` (alias `-Force`) to replace those
