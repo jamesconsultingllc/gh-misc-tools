@@ -134,6 +134,28 @@ Describe 'Deploy-Skill.ps1' {
             }
         }
 
+        It 'installs once when two per-user folders are one folder through a link (<Existing>)' -ForEach @(
+            @{ Existing = 'new install' }, @{ Existing = 'update' }
+        ) {
+            $agents = Join-Path $fakeHome '.agents' 'skills'
+            New-Item -ItemType Directory -Path $agents -Force | Out-Null
+            New-Item -ItemType Directory -Path (Join-Path $fakeHome '.claude') | Out-Null
+            $type = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+            New-Item -ItemType $type -Path (Join-Path $fakeHome '.claude' 'skills') -Target $agents | Out-Null
+            if ($Existing -eq 'update') {
+                Write-Tree (Join-Path $agents $script:Skill) @{ 'SKILL.md' = "old`n"; 'stale.md' = "old`n" }
+            }
+            Set-SkillSource
+            $r = Invoke-Deployer @{ SkillName = $script:Skill }
+
+            $r.ExitCode | Should -Be 0
+            $r.Output | Should -Match 'is the same folder as'
+            foreach ($root in '.copilot/skills', '.claude/skills', '.agents/skills') {
+                (Read-Tree (Join-Path $fakeHome $root $script:Skill)).Keys | Should -Be @($script:Files.Keys | Sort-Object)
+            }
+            @(Get-ChildItem -LiteralPath $agents -Force | ForEach-Object Name) | Should -Be @($script:Skill)
+        }
+
         It 'installs into a repository under .github, .claude and .agents' {
             Set-SkillSource
             $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo }

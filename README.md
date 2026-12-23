@@ -75,6 +75,8 @@ Forwarded through to `agents/skills/Deploy-Skill.ps1`:
 A repository install refuses to write through links. You may pass a linked
 repository folder: the install uses the real folder it points to, and
 stops, also during a rollback, if that folder is gone or has become a link.
+Per-user folders that are one folder through a link (such as
+`~/.claude/skills` linked to `~/.agents/skills`) get one install.
 
 Exit codes: `0` installed or already up to date, `1` failed (nothing
 changed, unless the error names something it could not put back), `2`

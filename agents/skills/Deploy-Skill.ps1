@@ -17,7 +17,8 @@
     A repository install refuses to write through links. You may pass a
     linked repository folder: the script uses the real folder it points to,
     and stops, also during a rollback, if that folder is gone or has become
-    a link.
+    a link. Per-user folders that are one folder through a link (such as
+    ~/.claude/skills linked to ~/.agents/skills) get one install.
 
     The whole skill folder is replaced, so files removed upstream are removed
     here too. Skill files are owned upstream. For AGENTS.md content, which
@@ -409,6 +410,8 @@ try {
     foreach ($f in $files) {
         $wanted[$f.Path] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([byte[]]$f.Bytes))
     }
+    $planned = [Collections.Generic.Dictionary[string, string]]::new(
+        $(if ($IsWindows) { [StringComparer]::OrdinalIgnoreCase } else { [StringComparer]::Ordinal }))
     $targets = foreach ($root in $roots) {
         $parent = [IO.Path]::GetFullPath([IO.Path]::Combine($installBase, $root))
         if ($repoInstall) {
@@ -426,6 +429,14 @@ try {
             throw "$parent is a file, but a folder is needed there."
         }
         $final = Join-Path $parent $SkillName
+        # Per-user folders can be one folder through a link, for example
+        # ~/.claude/skills linked to ~/.agents/skills. Install it once.
+        $real = Resolve-RealPath $final
+        if ($planned.ContainsKey($real)) {
+            Write-Host "  $final is the same folder as $($planned[$real]). Installing it once."
+            continue
+        }
+        $planned[$real] = $final
         $existing = $null
         if (Test-Path -LiteralPath $final) {
             $item = Get-Item -LiteralPath $final -Force
