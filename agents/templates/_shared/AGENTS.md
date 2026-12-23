@@ -543,7 +543,8 @@ git push -u origin release/2.0.0
 
 # 2. Open the release pull request into the stable branch. When every gate
 #    passes, merge it with a merge commit (not squash).
-gh pr create --base main --head release/2.0.0 --title "Release 2.0.0"
+gh pr create --base main --head release/2.0.0 --title "Release 2.0.0" \
+  --body "Release 2.0.0 from develop. Merge with a merge commit, not squash."
 
 # 3. Bump the version file to the stable version in its OWN commit, and merge
 #    it into the stable branch BEFORE tagging. If CI rejects a stable version
@@ -556,7 +557,8 @@ cd ../myrepo-version-2.0.0 || exit 1
 git add -- "$VERSION_FILE"
 git commit -m "chore: bump version to 2.0.0"
 git push -u origin chore/version-2.0.0
-gh pr create --base main --title "chore: bump version to 2.0.0"
+gh pr create --base main --title "chore: bump version to 2.0.0" \
+  --body "Sets the stable version 2.0.0 before the v2.0.0 tag."
 
 # 4. Authorized maintainer only: tag the merged bump commit on the stable
 #    branch. Check first that origin/main is that commit.
@@ -596,7 +598,8 @@ fi
 #    Resolve any other conflicts, then commit the merge:
 git commit -m "Merge 2.0.0 from main into develop"
 git push -u origin merge/2.0.0-into-develop
-gh pr create --base develop --title "Back-merge 2.0.0 into develop"
+gh pr create --base develop --title "Back-merge 2.0.0 into develop" \
+  --body "Merges main into develop after 2.0.0. develop keeps its own version value."
 #    Merge this pull request with a merge commit, not squash.
 ```
 
@@ -611,7 +614,8 @@ cd ../myrepo-hotfix-2.0.1 || exit 1
 # Private repo: get the independent review of the final head first
 # (see Review Gates by Visibility).
 git push -u origin hotfix/2.0.1
-gh pr create --base main --title "Hotfix 2.0.1"
+gh pr create --base main --title "Hotfix 2.0.1" \
+  --body "Hotfix 2.0.1. After it merges: tag it, then back-merge main into develop."
 # After it merges: an authorized maintainer tags the merged commit (as in
 # release step 4). Then back-merge main into develop on a short branch from
 # origin/develop, as in release step 5.
