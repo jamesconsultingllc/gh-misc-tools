@@ -682,7 +682,7 @@ review is the gate depends on whether the repository is public or private.
    - **Fix it** — Make the code change, run the tests, push, and **resolve the conversation**. In a private repository, push only after an independent review of the new commit is clean (see [Review Gates by Visibility](#review-gates-by-visibility)), or
    - **Justify it** — Reply with a clear, specific reason the comment does not apply (link to existing analyzer rules, architecture tests, OWASP guidance, or the relevant section of `AGENTS.md` / `src/AGENTS.md` when applicable), then **resolve the conversation**.
 4. **Re-request Copilot review** — After pushing fixes (or justifying-and-resolving), **re-request a Copilot review** on the PR (run the same `gh pr edit <PR#> --add-reviewer @copilot` command again).
-5. **Iterate** — Repeat steps 2–4 until a **completed** Copilot review of the PR's **current head commit** returns **zero new comments** and no review thread is unresolved. That clean review of the exact head is the review gate.
+5. **Iterate** — Repeat steps 2–4 until a **completed** Copilot review of the PR's **current head commit** returns **zero new comments**, its summary does not ask for changes (when it ends with a verdict, the verdict is "Approval recommended"), and no review thread is unresolved. That clean review of the exact head is the review gate.
 
 A review counts only if it is completed (not pending or dismissed) and its reviewed commit equals the current head. After every push, the earlier review no longer counts. No review, a review of an older commit, a timeout or a failed check is **not** clearance. Report the PR as blocked and wait or re-request.
 
@@ -699,8 +699,8 @@ A review counts only if it is completed (not pending or dismissed) and its revie
 ### Merge Gate Checklist
 
 - [ ] The review gate for the repo's visibility is met for the exact current head commit:
-  - Public: a completed hosted Copilot review of that head returned zero new comments, and a
-    review was requested after the most recent push
+  - Public: a completed hosted Copilot review of that head returned zero new comments, its
+    summary does not ask for changes, and a review was requested after the most recent push
   - Private: an independent review of that head is clean (plus a clean local review where the
     team has one, and the hosted loop where it is available), with the rounds recorded in the
     pull request body when it is the only gate

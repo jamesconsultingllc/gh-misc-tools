@@ -40,7 +40,9 @@ prints `CLEAR`. That needs all of these, read fresh after your last push:
 1. A **completed** Copilot review (state `COMMENTED`, `APPROVED` or
    `CHANGES_REQUESTED`; not `PENDING`, not `DISMISSED`) whose reviewed
    commit (`commit.oid`) equals the PR's current head (`headRefOid`).
-2. That review left **zero inline comments**.
+2. That review left **zero inline comments**, and its summary does not ask
+   for changes: when the summary ends with a verdict, the verdict is
+   "Approval recommended".
 3. A fully paginated `reviewThreads` read returns **zero** threads with
    `isResolved == false`.
 
@@ -372,6 +374,21 @@ For every thread:
    with a short justification (linking to the relevant convention in the
    repo's AGENTS.md) and resolve. Do not dismiss the review to silence it.
 
+Read the summary of the latest Copilot review too. When it ends with a
+verdict other than "Approval recommended", treat what it names like a
+comment, even when it left no inline comment: fix it, or reply on the pull
+request with the reason. Step 9 does not clear the PR until a review of the
+head recommends approval.
+
+```bash
+if r=$(gh pr view "$PR" --repo "$OWNER/$REPO" --json reviews); then
+  echo "$r" | jq -r --arg login "${COPILOT_LOGIN:-copilot-pull-request-reviewer}" \
+    '[.reviews[] | select(.author.login == $login)] | last | .body // empty'
+else
+  echo "BLOCKED: cannot read the reviews"
+fi
+```
+
 ### Step 5: Validate locally before pushing
 
 Run the repo's full check suite as declared in its AGENTS.md / package
@@ -563,7 +580,8 @@ request and produce duplicate notifications.
 
 Return to Step 2 with a fresh baseline timestamp after every push, and
 after a round with justifications only: Copilot then reviews the same head
-again, because Step 9 needs a review with no comments. When a
+again, because Step 9 needs a review with no comments and no request for
+changes. When a
 round ends with no new comments, run this check. It reads every page of
 reviews and threads, and it rereads the head at the end. It prints `CLEAR`
 only when every condition in [When to Use](#when-to-use) holds. Anything
@@ -572,7 +590,7 @@ clear.
 
 ```bash
 check_clearance() {
-  local head now page args cursor has latest found unresolved=0 n
+  local head now page args cursor has latest found unresolved=0 n verdict
   local login=${COPILOT_LOGIN:-copilot-pull-request-reviewer}
   if [ -z "$PR" ] || [ -z "$OWNER" ] || [ -z "$REPO" ]; then
     echo "BLOCKED: PR, OWNER or REPO is not set (see Inputs)"; return 1
@@ -589,7 +607,7 @@ check_clearance() {
           pullRequest(number:$pr) {
             reviews(first:100, after:$after) {
               pageInfo { hasNextPage endCursor }
-              nodes { author { login } state commit { oid } comments { totalCount } }
+              nodes { author { login } state commit { oid } comments { totalCount } body }
             }
           }
         }
@@ -608,6 +626,16 @@ check_clearance() {
   [ -n "$latest" ] || { echo "BLOCKED: no completed Copilot review of $head"; return 1; }
   n=$(echo "$latest" | jq '.comments.totalCount')
   [ "$n" -eq 0 ] || { echo "BLOCKED: the Copilot review of $head left $n comment(s)"; return 1; }
+  # Newer Copilot reviews end their summary with a verdict heading, sometimes
+  # for a finding with no inline comment. When there is one, only an
+  # approval counts.
+  verdict=$(echo "$latest" | jq -r '.body // "" | if contains("ccr-overview") then
+      (if test("(^|\n)#+ [^\n]*Approval recommended") then "approve" else "other" end) else "none" end') \
+    || { echo "BLOCKED: cannot read the review summary"; return 1; }
+  case "$verdict" in
+    approve | none) ;;
+    *) echo "BLOCKED: the summary of the Copilot review of $head does not recommend approval. Address what it says (Step 4)."; return 1 ;;
+  esac
   # Unresolved threads, across every page.
   cursor=""
   while : ; do
@@ -636,13 +664,14 @@ check_clearance() {
   now=$(gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid -q .headRefOid) \
     || { echo "BLOCKED: cannot reread the PR head"; return 1; }
   [ "$now" = "$head" ] || { echo "BLOCKED: head moved from $head to $now; review again"; return 1; }
-  echo "CLEAR: Copilot reviewed $head with no new comments, and no thread is unresolved."
+  echo "CLEAR: Copilot reviewed $head with no new comments and no request for changes, and no thread is unresolved."
 }
 check_clearance
 ```
 
 If the check prints `BLOCKED`, go back to the step that fixes the reason:
-Step 2 for a missing or stale review, Step 3 for unresolved threads.
+Step 2 for a missing or stale review, Step 3 for unresolved threads, and
+Step 4 for a summary that does not recommend approval.
 
 ### Step 10: Report
 
