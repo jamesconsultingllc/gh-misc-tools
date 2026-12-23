@@ -31,16 +31,22 @@ Use it for `az login --tenant`, `azure/login@v2` `tenant-id`, ADO REST `?api-ver
 
 ## GitHub Copilot Reviewer — Quick Reference
 
-To request a Copilot review (or re-request one after pushing fixes), use:
+To request a Copilot review (or request it again after pushing fixes), use the GitHub CLI:
 
 ```bash
-gh pr edit <PR> --add-reviewer copilot-pull-request-reviewer
+gh pr edit <PR> --add-reviewer @copilot
 ```
 
-- The bot login is **`copilot-pull-request-reviewer`** — `Copilot`/`copilot`/`@copilot` all fail.
+- `@copilot` is the name the GitHub CLI accepts for this request (see `gh pr edit --help`). It
+  needs a recent `gh` and does not work on GitHub Enterprise Server.
+- Reviews come back under a different login: `copilot-pull-request-reviewer` in GraphQL and
+  `copilot-pull-request-reviewer[bot]` in REST. Filter on that login when you read reviews.
 - Do **not** use REST `POST /pulls/N/requested_reviewers` — returns 422 "not a collaborator".
 - Do **not** use the GraphQL `requestReviews` mutation with `copilotReview: true` — argument is not in the public schema.
-- Re-adding an already-requested reviewer re-triggers them against the latest commit.
+- Requesting again after a push asks for a review of the new head commit.
+
+Whether the hosted Copilot review is the gate depends on the repo's visibility. See
+[Pull Request Review Workflow](#pull-request-review-workflow).
 
 Full workflow lives in the [`iterate-pr-review`](https://github.com/jamesconsultingllc/gh-misc-tools/blob/main/agents/skills/iterate-pr-review/SKILL.md) skill.
 
@@ -387,21 +393,58 @@ git push origin master develop --follow-tags
 
 ## Pull Request Review Workflow
 
-**Every PR must pass an iterative Copilot review loop before merge.** No exceptions.
+**Every change reaches a protected branch through a pull request that passes review.** Which
+review is the gate depends on whether the repository is public or private.
+
+### Review Gates by Visibility
+
+**Public repositories**
+
+1. Build and run the needed test suites locally.
+2. Push the branch and open the pull request.
+3. Request the hosted Copilot review, and request it again after **every** push.
+4. Run [The Loop](#the-loop) until a completed review of the exact head is clean.
+
+**Private repositories**
+
+1. Before you push or open a pull request, get an **independent review of the final head**: a
+   reviewer that did not write the change. Give it the diff, the work item and the repo rules,
+   but not the author's own conclusions.
+2. If your team has a local review tool, run it on the exact base-to-head range and require a
+   clean result for that head.
+3. Send every finding back to whoever wrote the change. Fix, then review again until nothing
+   blocks. Then push and open the pull request.
+4. If the hosted Copilot review is available for the repo, also run [The Loop](#the-loop). If it
+   is not (for example, the plan's review allowance is used up), the independent review is the
+   gate: record each review round in a "Review" section of the pull request body.
+
+**Both**
+
+- Self-review does not count. A reviewer that was given the author's conclusions is not
+  independent.
+- A dismissed review, a timeout or silence never counts as a pass.
+- Changes that need a visual check (UI, images, logos, layout, rendered pages) wait for the
+  owner's approval before they are published. An agent's own look does not count.
+
+### Commits
+
+- Commit as the configured Git user. Do not add `Co-authored-by` trailers.
+- Stage only the paths you changed and reviewed: `git add -- <path>...`. Do not use `git add -A`
+  or `git add .`, which can pick up unreviewed or generated files.
 
 ### The Loop
 
 1. **Open the PR** — Push the branch, open the pull request, and **immediately request a Copilot review** on it using the GitHub CLI:
 
    ```bash
-   gh pr edit <PR#> --add-reviewer copilot-pull-request-reviewer
+   gh pr edit <PR#> --add-reviewer @copilot
    ```
 
 2. **Watch for comments** — Monitor the PR for Copilot review comments as they arrive.
 3. **Address every comment** — For each comment, either:
    - **Fix it** — Make the code change, push, and **resolve the conversation**, or
    - **Justify it** — Reply with a clear, specific reason the comment does not apply (link to existing analyzer rules, architecture tests, OWASP guidance, or the relevant section of `AGENTS.md` / `src/AGENTS.md` when applicable), then **resolve the conversation**.
-4. **Re-request Copilot review** — After pushing fixes (or justifying-and-resolving), **re-request a Copilot review** on the PR (run the same `gh pr edit <PR#> --add-reviewer copilot-pull-request-reviewer` command again).
+4. **Re-request Copilot review** — After pushing fixes (or justifying-and-resolving), **re-request a Copilot review** on the PR (run the same `gh pr edit <PR#> --add-reviewer @copilot` command again).
 5. **Iterate** — Repeat steps 2–4 until a **completed** Copilot review of the PR's **current head commit** returns **zero new comments** and no review thread is unresolved. That clean review of the exact head is the review gate.
 
 A review counts only if it is completed (not pending or dismissed) and its reviewed commit equals the current head. After every push, the earlier review no longer counts. No review, a review of an older commit, a timeout or a failed check is **not** clearance. Report the PR as blocked and wait or re-request.
@@ -412,16 +455,19 @@ A review counts only if it is completed (not pending or dismissed) and its revie
 - **Do not dismiss reviews to bypass the loop.** Dismissing a Copilot review to skip iteration is a process violation.
 - **Silence is not approval.** Waiting without a review, then counting zero open threads, never clears a PR.
 - **Review clearance is one gate, not all of them.** CI, required approvals, merge conflicts and the owner's approval of visual changes are separate gates. Each must pass on the same head commit.
-- **Human reviewers are additive, not a substitute.** A human approval does not replace the Copilot loop, and a clean Copilot review does not replace required human approvals. Both must be satisfied per branch protection rules.
+- **Human reviewers are additive, not a substitute.** A human approval does not replace the review gate, and a clean review does not replace required human approvals. Both must be satisfied per branch protection rules.
 - **Prefer linking over re-explaining.** When a comment is already addressed by an existing analyzer rule, architecture test, or `AGENTS.md` directive, link to it in your justification rather than restating the rationale.
 - **Treat false positives as signal.** If Copilot repeatedly flags the same non-issue, consider tightening the analyzer rule, architecture test, or `AGENTS.md` guidance so future PRs avoid the noise.
 
 ### Merge Gate Checklist
 
-- [ ] Copilot review requested on PR open
-- [ ] All Copilot comments addressed (fixed or justified) and conversations resolved
-- [ ] Copilot re-review requested after the most recent push
-- [ ] A completed Copilot review covers the exact current head commit and returned zero new comments
+- [ ] The review gate for the repo's visibility is met for the exact current head commit:
+  - Public: a completed hosted Copilot review of that head returned zero new comments, and a
+    review was requested after the most recent push
+  - Private: an independent review of that head is clean (plus a clean local review where the
+    team has one, and the hosted loop where it is available), with the rounds recorded in the
+    pull request body when it is the only gate
+- [ ] All review comments addressed (fixed or justified) and conversations resolved
 - [ ] Every review thread resolved (all pages checked)
 - [ ] Required human reviewer approvals obtained
 - [ ] All required CI checks (build, tests, analyzers, arch tests) passed on the head commit; skipped, cancelled or missing checks are not passes

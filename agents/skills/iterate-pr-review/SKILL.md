@@ -16,7 +16,7 @@ license: MIT
 compatibility: Requires bash (arrays, string comparison) plus coreutils (date, seq, sleep), gh CLI authenticated against the target org, and jq. Snippets are not POSIX-portable; on Windows, run from WSL or Git Bash. Repo-agnostic; uses the lint/typecheck/test commands declared in the repo's AGENTS.md or package manifest.
 metadata:
   author: jamesconsultingllc
-  version: "1.1"
+  version: "1.2"
   source: agents/templates/_shared/AGENTS.md § Pull Request Review Workflow
 ---
 
@@ -50,12 +50,19 @@ Review clearance is only one merge gate. CI, required approvals, merge
 conflicts and the owner's visual approval are separate. See
 [Separate merge gates](#separate-merge-gates).
 
+This skill drives the **hosted** Copilot review. In a public repository it
+is the review gate. In a private repository, the gate is an independent
+review of the final head before you push (see the Pull Request Review
+Workflow in the shared AGENTS.md). Run this loop there too when the hosted
+review is available, but it does not replace the independent review.
+
 ## Inputs
 
 - `PR` — the pull request number (required).
 - `OWNER`, `REPO` — default to the current `gh` repo context.
 - `COPILOT_LOGIN` — the login GitHub returns for the Copilot reviewer on
-  reviews and comments.
+  reviews and comments. It is not the name you request a review with:
+  requests use `@copilot`.
 
 Set these once at the start of the run; every subsequent step assumes they
 are exported in the shell. If you start a new shell, set them again:
@@ -91,8 +98,12 @@ If you only need a one-shot manual request (no polling), the standalone
 command is:
 
 ```bash
-gh pr edit "$PR" --add-reviewer copilot-pull-request-reviewer
+gh pr edit "$PR" --add-reviewer @copilot
 ```
+
+`@copilot` is the name the GitHub CLI accepts for this request (see
+`gh pr edit --help`). Reviews come back under a different login,
+`$COPILOT_LOGIN`, which the polling steps filter on.
 
 Avoid hardcoded bot node IDs in GraphQL `requestReviews` mutations — those
 silently no-op when the ID is repo-specific or stale (see AGENTS.md).
@@ -190,7 +201,7 @@ else
   if [ -z "$BEFORE" ] || [ -z "$HEAD_SHA" ]; then
     echo "BLOCKED: cannot read the PR baseline. Nothing was requested."
   # 3. Issue exactly one re-request.
-  elif ! gh pr edit "$PR" --add-reviewer "$COPILOT_LOGIN"; then
+  elif ! gh pr edit "$PR" --add-reviewer @copilot; then
     echo "BLOCKED: the review request failed."
   else
   # 4. Poll. The `for` loop lives inside this `else` branch so it only
@@ -361,14 +372,18 @@ Do not push if any of these fail. Fix the failure first.
 Follow repo commit conventions:
 
 - Conventional Commits prefix (`fix:`, `feat:`, `docs:`, `chore:`, `test:`, …).
-- Use the `Co-authored-by:` trailer **only** when the repo's AGENTS.md
-  requires it. Some repos in this org explicitly forbid Copilot co-author
-  trailers — check before adding one.
+- Commit as the configured Git user. Never add a `Co-authored-by:` trailer.
+- Stage only the files you changed for this round and checked in Step 5.
+  Never use `git add -A` or `git add .`: they pick up unrelated, generated
+  or secret files.
 - Reference the review batch when relevant, e.g.
   `fix(testimonials): address Copilot round 2 (a11y, alt text)`.
 
 ```bash
-git add -A
+git status --short                 # confirm exactly which files changed
+files=(src/example.ts src/example.test.ts)   # replace with the files you changed and checked
+git add -- "${files[@]}"
+git diff --cached --stat           # confirm what will be committed
 git commit -m "fix(<scope>): address Copilot round <N> (<short summary>)"
 git push
 ```
@@ -526,20 +541,20 @@ This skill never merges. Merging is the owner's decision.
 
 ## Anti-patterns (do not do)
 
-- ❌ Skipping the `--add-reviewer` step after `gh pr create` — Copilot is not
-   auto-assigned in this org.
-- ❌ Resolving threads without addressing them.
-- ❌ Dismissing reviews (`gh pr review --dismiss`) to bypass feedback.
-- ❌ Editing only the flagged line when the same pattern exists elsewhere.
-- ❌ Adding a `Co-authored-by: Copilot <...>` trailer in repos whose AGENTS.md
-   forbids it.
-- ❌ Hardcoding bot node IDs in `requestReviews` GraphQL mutations.
-- ❌ Stopping after one round without confirming a clean follow-up review.
-- ❌ Treating a timeout, a missing review or a review of an older commit as
-   clearance.
+- Do not skip the review request after `gh pr create`. Copilot is not
+  assigned automatically.
+- Do not resolve threads without addressing them.
+- Do not dismiss reviews (`gh pr review --dismiss`) to bypass feedback.
+- Do not edit only the flagged line when the same pattern exists elsewhere.
+- Do not add a `Co-authored-by:` trailer to any commit.
+- Do not stage with `git add -A` or `git add .`.
+- Do not hardcode bot node IDs in `requestReviews` GraphQL mutations.
+- Do not request a review with the returned login; request with `@copilot`.
+- Do not stop after one round without confirming a clean follow-up review.
+- Do not treat a timeout, a missing review or a review of an older commit as
+  clearance.
 
 ## See also
 
 - [Shared AGENTS.md → Pull Request Review Workflow](../../templates/_shared/AGENTS.md)
-- The target repo's own `AGENTS.md` for repo-specific lint/test commands and
-  commit-trailer policy.
+- The target repo's own `AGENTS.md` for repo-specific lint/test commands.
