@@ -387,7 +387,8 @@ lands on another branch, and the pull request never gets the fix. This
 block commits only on top of the PR head, pushes, then checks that the PR
 now points at the pushed commit. Stop if it prints `BLOCKED`. If the push
 failed, fix the cause and run the block again: it pushes the commit it
-already made instead of committing again.
+already made instead of committing again. If fixing the cause changed
+files, it stops until you add them to that commit.
 
 ```bash
 files=(src/example.ts src/example.test.ts)   # replace with the files you changed and checked
@@ -405,14 +406,18 @@ elif [ "$(git rev-parse HEAD)" = "$pr_head" ]; then
     echo "BLOCKED: the commit failed. Nothing was pushed."
   fi
 elif [ "$(git rev-parse HEAD^)" = "$pr_head" ]; then
-  echo "Pushing the commit from the earlier attempt: $(git rev-parse HEAD)"
-  ready=true
+  if [ -n "$(git status --porcelain)" ]; then
+    echo "BLOCKED: files changed after the earlier commit. Add them to it (git add -A && git commit --amend --no-edit), then run this block again."
+  else
+    echo "Pushing the commit from the earlier attempt: $(git rev-parse HEAD)"
+    ready=true
+  fi
 else
   echo "BLOCKED: this checkout is not the head of PR $PR ($pr_head). Check out its head branch first."
 fi
 if [ "$ready" = true ]; then
   if ! git push; then
-    echo "BLOCKED: the push failed. The commit is only local. Fix the cause, then run this block again."
+    echo "BLOCKED: the push failed. The commit is only local. Fix the cause, then run this block again. If the fix changed files, add them to the commit first."
   else
     pushed=$(git rev-parse HEAD)
     for _ in 1 2 3 4 5; do
