@@ -319,6 +319,31 @@ jobs:
           ``signing-cert-$ver`` artifact (the ``.cer`` file) at https://www.nuget.org/account/Certificates.
           "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
+      # Upload the public certificate BEFORE pushing. If nuget.org rejects the
+      # push because this certificate is not registered, the run still has the
+      # .cer file needed to register it.
+      - name: Upload signing certificate artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signing-cert-${{ steps.version.outputs.version }}
+          path: ./artifacts/signing-cert-*.cer
+          if-no-files-found: error
+          # A re-run of this job uses the same name. Replace the earlier
+          # attempt's certificate with the one this attempt signed with.
+          overwrite: true
+          retention-days: 90  # GitHub Actions caps public-repo retention at 90 days; private repos may extend up to 400 via repo settings
+
+      - name: Verify package signatures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $packages = @(Get-ChildItem -Path ./artifacts -Filter *.nupkg)
+          if ($packages.Count -eq 0) { throw 'No .nupkg files found in ./artifacts.' }
+          foreach ($pkg in $packages) {
+            dotnet nuget verify --all $pkg.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Signature check failed for $($pkg.Name). Nothing was pushed." }
+          }
+
       # ----- NuGet Trusted Publishing (OIDC, no API key) -----
       # NUGET_USER must be the nuget.org USERNAME of the trust-policy CREATOR.
       - name: NuGet login (OIDC)
@@ -328,7 +353,12 @@ jobs:
           user: ${{ secrets.NUGET_USER }}
 
       - name: Push to nuget.org
+        id: push
         shell: bash
+        env:
+          # NuGet's messages follow the UI language. English keeps the
+          # "already exists at feed" check below working on any runner.
+          DOTNET_CLI_UI_LANGUAGE: en
         run: |
           set -euo pipefail
           # `dotnet nuget push` does not expand globs and bash does not
@@ -341,12 +371,51 @@ jobs:
             echo "::error::No .nupkg files found in ./artifacts to push."
             exit 1
           fi
+          log=$(mktemp)
+          pushed=()
+          skipped=()
           for pkg in "${NUPKGS[@]}"; do
             dotnet nuget push "$pkg" \
               --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" \
               --source https://api.nuget.org/v3/index.json \
-              --skip-duplicate
+              --skip-duplicate 2>&1 | tee "$log"
+            # With --skip-duplicate, NuGet exits 0 and logs "already exists at
+            # feed" when nuget.org already has this version.
+            if grep -q 'already exists at feed' "$log"; then skipped+=("${pkg##*/}"); else pushed+=("${pkg##*/}"); fi
           done
+          echo "skipped=${#skipped[@]}" >> "$GITHUB_OUTPUT"
+          {
+            echo '## nuget.org push'
+            echo
+            if [ "${#pushed[@]}" -gt 0 ]; then
+              echo "nuget.org accepted: ${pushed[*]}. It now validates and indexes them, which usually takes under 15 minutes."
+              echo 'If validation fails later, the error shows under Manage packages on nuget.org. This run still has the signing-cert artifact.'
+            fi
+            if [ "${#skipped[@]}" -gt 0 ]; then
+              echo "nuget.org already had: ${skipped[*]}. Nothing new was pushed for them. This run signed new copies, which are not the files nuget.org serves."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Explain a rejected push
+        if: failure() && steps.push.outcome == 'failure'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          summary=$(cat <<'EOF'
+          ## nuget.org rejected the push
+
+          nuget.org did not accept at least one package. The log lists any package it accepted before the failure.
+
+          If the error says the signing certificate is not registered:
+
+          1. Download the `signing-cert-@VERSION@` artifact from this run. It was uploaded before the push.
+          2. Register the `.cer` file at https://www.nuget.org/account/Certificates.
+          3. Re-run the failed job. `--skip-duplicate` skips any package nuget.org already accepted.
+             The re-run signs again. If it uses a newer certificate, register the one from that run.
+          EOF
+          )
+          printf '%s\n' "${summary//@VERSION@/$VERSION}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload signed package artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -354,14 +423,8 @@ jobs:
           name: published-${{ steps.version.outputs.version }}
           path: |
             ./artifacts/*.nupkg
+          if-no-files-found: error
           retention-days: 90
-
-      - name: Upload signing certificate artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: signing-cert-${{ steps.version.outputs.version }}
-          path: ./artifacts/signing-cert-*.cer
-          retention-days: 90  # GitHub Actions caps public-repo retention at 90 days; private repos may extend up to 400 via repo settings
 
   # ─────────────────────────────────────────────────────────────────────────
   # Stable publish — only on v* tags. Verifies tag matches version.json
@@ -523,6 +586,29 @@ jobs:
           ``signing-cert-$ver`` artifact (the ``.cer`` file) at https://www.nuget.org/account/Certificates.
           "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
+      # Upload the public certificate BEFORE pushing (see the RC job).
+      - name: Upload signing certificate artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signing-cert-${{ steps.version.outputs.version }}
+          path: ./artifacts/signing-cert-*.cer
+          if-no-files-found: error
+          # A re-run of this job uses the same name. Replace the earlier
+          # attempt's certificate with the one this attempt signed with.
+          overwrite: true
+          retention-days: 90  # GitHub Actions caps public-repo retention at 90 days; private repos may extend up to 400 via repo settings
+
+      - name: Verify package signatures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $packages = @(Get-ChildItem -Path ./artifacts -Filter *.nupkg)
+          if ($packages.Count -eq 0) { throw 'No .nupkg files found in ./artifacts.' }
+          foreach ($pkg in $packages) {
+            dotnet nuget verify --all $pkg.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Signature check failed for $($pkg.Name). Nothing was pushed." }
+          }
+
       - name: NuGet login (OIDC)
         id: nuget-login
         uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
@@ -530,7 +616,12 @@ jobs:
           user: ${{ secrets.NUGET_USER }}
 
       - name: Push to nuget.org
+        id: push
         shell: bash
+        env:
+          # NuGet's messages follow the UI language. English keeps the
+          # "already exists at feed" check below working on any runner.
+          DOTNET_CLI_UI_LANGUAGE: en
         run: |
           set -euo pipefail
           mapfile -t NUPKGS < <(compgen -G "./artifacts/*.nupkg" || true)
@@ -538,12 +629,53 @@ jobs:
             echo "::error::No .nupkg files found in ./artifacts to push."
             exit 1
           fi
+          log=$(mktemp)
+          pushed=()
+          skipped=()
           for pkg in "${NUPKGS[@]}"; do
             dotnet nuget push "$pkg" \
               --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" \
               --source https://api.nuget.org/v3/index.json \
-              --skip-duplicate
+              --skip-duplicate 2>&1 | tee "$log"
+            # With --skip-duplicate, NuGet exits 0 and logs "already exists at
+            # feed" when nuget.org already has this version.
+            if grep -q 'already exists at feed' "$log"; then skipped+=("${pkg##*/}"); else pushed+=("${pkg##*/}"); fi
           done
+          echo "skipped=${#skipped[@]}" >> "$GITHUB_OUTPUT"
+          {
+            echo '## nuget.org push'
+            echo
+            if [ "${#pushed[@]}" -gt 0 ]; then
+              echo "nuget.org accepted: ${pushed[*]}. It now validates and indexes them, which usually takes under 15 minutes."
+              echo 'If validation fails later, the error shows under Manage packages on nuget.org. This run still has the signing-cert artifact.'
+            fi
+            if [ "${#skipped[@]}" -gt 0 ]; then
+              echo "nuget.org already had: ${skipped[*]}. Nothing new was pushed for them. This run signed new copies, which are not the files nuget.org serves."
+              echo 'No GitHub Release is created from this run, because these copies are not the files nuget.org serves. If the release is missing, create it by hand.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Explain a rejected push
+        if: failure() && steps.push.outcome == 'failure'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          summary=$(cat <<'EOF'
+          ## nuget.org rejected the push
+
+          nuget.org did not accept at least one package. The log lists any package it accepted before the failure.
+          No GitHub Release was created.
+
+          If the error says the signing certificate is not registered:
+
+          1. Download the `signing-cert-@VERSION@` artifact from this run. It was uploaded before the push.
+          2. Register the `.cer` file at https://www.nuget.org/account/Certificates.
+          3. Re-run the failed job. `--skip-duplicate` skips any package nuget.org already accepted.
+             The re-run signs again. If it uses a newer certificate, register the one from that run.
+          EOF
+          )
+          printf '%s\n' "${summary//@VERSION@/$VERSION}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload signed package artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -551,16 +683,13 @@ jobs:
           name: published-${{ steps.version.outputs.version }}
           path: |
             ./artifacts/*.nupkg
+          if-no-files-found: error
           retention-days: 90
 
-      - name: Upload signing certificate artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: signing-cert-${{ steps.version.outputs.version }}
-          path: ./artifacts/signing-cert-*.cer
-          retention-days: 90  # GitHub Actions caps public-repo retention at 90 days; private repos may extend up to 400 via repo settings
-
       - name: Create GitHub Release
+        # Only from the run that pushed every package. A skipped package was
+        # signed again here, so these files are not the ones nuget.org serves.
+        if: steps.push.outputs.skipped == '0'
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: v${{ steps.version.outputs.version }}

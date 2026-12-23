@@ -1,0 +1,3 @@
+# Bash scripts must keep LF line endings, even on Windows checkouts.
+gh-misc-tools text eol=lf
+*.sh text eol=lf
