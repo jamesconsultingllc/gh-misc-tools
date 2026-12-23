@@ -23,6 +23,10 @@
     and then renamed into place. If a write fails, the script undoes the
     files it already wrote and says what, if anything, it could not undo.
 
+    The script refuses to write through links. It checks every destination
+    and its folders when it plans, again after confirmation, and again right
+    before each change and each rollback step.
+
     Use -WhatIf to see the plan without writing.
 
     Requires the GitHub CLI (gh) with read access to the template repository.
@@ -170,8 +174,38 @@ function Get-TemplateFile {
 }
 
 function Test-IsLink {
-    param([IO.FileSystemInfo]$Item)
-    return [bool]($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)
+    param([string]$Path)
+    $info = [IO.FileInfo]::new($Path)
+    if ($null -ne $info.LinkTarget) { return $true }
+    $attributes = $info.Attributes
+    return ([int]$attributes -ne -1) -and [bool]($attributes -band [IO.FileAttributes]::ReparsePoint)
+}
+
+# Throws unless every folder between Root and FullPath is a real folder (not
+# a link or a file) and FullPath, if it exists, is a real file (or a real
+# folder with -Folder). The script runs this when it plans, again after
+# confirmation, and right before each change and each rollback step, because
+# a folder can be swapped for a link while the script waits.
+function Assert-SafePath {
+    param([string]$Root, [string]$FullPath, [switch]$Folder)
+    $sep = [IO.Path]::DirectorySeparatorChar
+    $rootPrefix = if ($Root.EndsWith($sep)) { $Root } else { "$Root$sep" }
+    $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+    if (-not $FullPath.StartsWith($rootPrefix, $comparison)) {
+        throw "$FullPath is outside the target repository."
+    }
+    $segments = $FullPath.Substring($rootPrefix.Length).Split($sep)
+    $current = $Root
+    for ($i = 0; $i -lt $segments.Count; $i++) {
+        $current = [IO.Path]::Combine($current, $segments[$i])
+        if (Test-IsLink $current) { throw "$current is a link. The script does not write through links." }
+        if ($i -lt $segments.Count - 1 -or $Folder) {
+            if ([IO.File]::Exists($current)) { throw "$current is a file, but a folder is needed there." }
+        }
+        elseif ([IO.Directory]::Exists($current)) {
+            throw "$current is a folder, but a file is needed there."
+        }
+    }
 }
 
 # Resolves a repository-relative path under $Root and rejects anything that
@@ -186,21 +220,7 @@ function Resolve-Destination {
     if (-not $full.StartsWith($rootPrefix, $comparison)) {
         throw "Destination $RelativePath resolves outside the target repository."
     }
-    $segments = $RelativePath -split '/'
-    $current = $Root
-    for ($i = 0; $i -lt $segments.Count - 1; $i++) {
-        $current = Join-Path $current $segments[$i]
-        if (Test-Path -LiteralPath $current) {
-            $item = Get-Item -LiteralPath $current -Force
-            if (-not $item.PSIsContainer) { throw "$current is a file, but a folder is needed there." }
-            if (Test-IsLink $item) { throw "$current is a link. Remove the link or install by hand." }
-        }
-    }
-    if (Test-Path -LiteralPath $full) {
-        $item = Get-Item -LiteralPath $full -Force
-        if ($item.PSIsContainer) { throw "$full is a folder, but a file is needed there." }
-        if (Test-IsLink $item) { throw "$full is a link. Remove the link or install by hand." }
-    }
+    Assert-SafePath -Root $Root -FullPath $full
     return $full
 }
 
@@ -228,12 +248,14 @@ function Show-Difference {
 }
 
 # Writes Bytes to Path through a temporary file in the same folder, then
-# renames it into place. With -NoOverwrite the rename fails if Path exists by
-# then, so a file that appeared after the plan was made is never replaced.
-# On failure the temporary file is removed; if that fails too, its path is
-# added to $Leftovers so the rollback can report it.
+# renames it into place. Path and its folders are checked for links first.
+# With -NoOverwrite the rename fails if Path exists by then, so a file that
+# appeared after the plan was made is never replaced. On failure the
+# temporary file is removed; if that fails too, its path is added to
+# $Leftovers so the rollback can report it.
 function Write-FileSafely {
-    param([string]$Path, [byte[]]$Bytes, [switch]$NoOverwrite, $Leftovers)
+    param([string]$Root, [string]$Path, [byte[]]$Bytes, [switch]$NoOverwrite, $Leftovers)
+    Assert-SafePath -Root $Root -FullPath $Path
     $tmp = "$Path.tmp-$([guid]::NewGuid().ToString('N'))"
     try {
         Set-Content -LiteralPath $tmp -Value $Bytes -AsByteStream
@@ -249,16 +271,20 @@ function Write-FileSafely {
     }
 }
 
+# Undoes the writes in reverse order. Every step checks its path for links
+# first and skips, with an error, anything that now leads through one.
 function Undo-Writes {
-    param($Written, $CreatedDirs, $Leftovers)
+    param([string]$Root, $Written, $CreatedDirs, $Leftovers)
     $ok = $true
     for ($i = $Written.Count - 1; $i -ge 0; $i--) {
         $item = $Written[$i]
         try {
             if ($item.Action -eq 'replace') {
-                Write-FileSafely -Path $item.FullPath -Bytes ([IO.File]::ReadAllBytes($item.Backup)) -Leftovers $Leftovers
+                Assert-SafePath -Root $Root -FullPath $item.Backup
+                Write-FileSafely -Root $Root -Path $item.FullPath -Bytes ([IO.File]::ReadAllBytes($item.Backup)) -Leftovers $Leftovers
             }
             else {
+                Assert-SafePath -Root $Root -FullPath $item.FullPath
                 Remove-Item -LiteralPath $item.FullPath -Force
             }
         }
@@ -268,7 +294,10 @@ function Undo-Writes {
         }
     }
     foreach ($tmp in @($Leftovers)) {
-        try { Remove-Item -LiteralPath $tmp -Force }
+        try {
+            Assert-SafePath -Root $Root -FullPath $tmp
+            Remove-Item -LiteralPath $tmp -Force
+        }
         catch {
             $ok = $false
             Write-Failure "Could not remove the temporary file ${tmp}: $($_.Exception.Message)"
@@ -276,13 +305,16 @@ function Undo-Writes {
     }
     for ($i = $CreatedDirs.Count - 1; $i -ge 0; $i--) {
         $dir = $CreatedDirs[$i]
-        if (-not (Test-Path -LiteralPath $dir)) { continue }
-        if (Get-ChildItem -LiteralPath $dir -Force) {
-            $ok = $false
-            Write-Failure "Could not remove the folder $dir, which this run created: it is not empty."
-            continue
+        try {
+            Assert-SafePath -Root $Root -FullPath $dir -Folder
+            if (-not (Test-Path -LiteralPath $dir)) { continue }
+            if (Get-ChildItem -LiteralPath $dir -Force) {
+                $ok = $false
+                Write-Failure "Could not remove the folder $dir, which this run created: it is not empty."
+                continue
+            }
+            Remove-Item -LiteralPath $dir -Force
         }
-        try { Remove-Item -LiteralPath $dir -Force }
         catch {
             $ok = $false
             Write-Failure "Could not remove the folder $dir, which this run created: $($_.Exception.Message)"
@@ -388,6 +420,16 @@ try {
         exit 0
     }
 
+    # The destinations were checked before confirmation. Check them again,
+    # because a folder may have been replaced by a link while it waited.
+    try {
+        foreach ($item in $toWrite) { Assert-SafePath -Root $root -FullPath $item.FullPath }
+    }
+    catch {
+        Write-Failure "$($_.Exception.Message) Nothing was written."
+        exit 1
+    }
+
     # 4. Write. Undo everything already written if any step fails.
     $stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
     $written = [Collections.Generic.List[object]]::new()
@@ -395,16 +437,21 @@ try {
     $leftovers = [Collections.Generic.List[string]]::new()
     try {
         foreach ($item in $toWrite) {
+            Assert-SafePath -Root $root -FullPath $item.FullPath
             $dir = Split-Path -Parent $item.FullPath
             $missing = [Collections.Generic.List[string]]::new()
             $probe = $dir
             while (-not (Test-Path -LiteralPath $probe)) { $missing.Insert(0, $probe); $probe = Split-Path -Parent $probe }
-            foreach ($m in $missing) { [void][IO.Directory]::CreateDirectory($m); $createdDirs.Add($m) }
+            foreach ($m in $missing) {
+                Assert-SafePath -Root $root -FullPath $m -Folder
+                [void][IO.Directory]::CreateDirectory($m)
+                $createdDirs.Add($m)
+            }
 
             if ($item.Action -eq 'replace') {
                 $backup = "$($item.FullPath).bak-$stamp"
                 try {
-                    Write-FileSafely -Path $backup -Bytes ([IO.File]::ReadAllBytes($item.FullPath)) -NoOverwrite -Leftovers $leftovers
+                    Write-FileSafely -Root $root -Path $backup -Bytes ([IO.File]::ReadAllBytes($item.FullPath)) -NoOverwrite -Leftovers $leftovers
                 }
                 catch {
                     if (Test-Path -LiteralPath $backup) { throw "Backup file already exists: $backup" }
@@ -413,10 +460,11 @@ try {
                 $item.Backup = $backup
             }
             try {
-                Write-FileSafely -Path $item.FullPath -Bytes $item.Bytes -NoOverwrite:($item.Action -eq 'create') -Leftovers $leftovers
+                Write-FileSafely -Root $root -Path $item.FullPath -Bytes $item.Bytes -NoOverwrite:($item.Action -eq 'create') -Leftovers $leftovers
             }
             catch {
                 if ($item.Action -eq 'create' -and (Test-Path -LiteralPath $item.FullPath)) {
+                    Assert-SafePath -Root $root -FullPath $item.FullPath
                     throw "$($item.Path) appeared after the plan was made. It was left as it is."
                 }
                 throw
@@ -426,7 +474,7 @@ try {
     }
     catch {
         Write-Failure "Write failed: $($_.Exception.Message)"
-        if (Undo-Writes -Written $written -CreatedDirs $createdDirs -Leftovers $leftovers) {
+        if (Undo-Writes -Root $root -Written $written -CreatedDirs $createdDirs -Leftovers $leftovers) {
             Write-Failure 'All changes were rolled back. Backups, if any, were kept.'
         }
         else {

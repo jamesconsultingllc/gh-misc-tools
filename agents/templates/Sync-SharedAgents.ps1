@@ -26,7 +26,9 @@
 
     The script also stops for a repository when it cannot merge safely: a
     repeated heading, a heading that matches a shared heading except for
-    letter case, or a code block that is never closed.
+    letter case, or a code block that is never closed. It stops before
+    contacting GitHub when the shared file is missing or blank, repeats a
+    heading or has a code block that is never closed.
 
     Requires the GitHub CLI (gh) and git. Reading needs read access. -Apply
     needs permission to push branches and open pull requests. Run it from a
@@ -509,6 +511,7 @@ try {
     }
     try {
         $shared = ConvertTo-NormalizedText ([IO.File]::ReadAllText($sourcePath, $StrictUtf8))
+        if ([string]::IsNullOrWhiteSpace($shared)) { throw 'The shared file is empty.' }
         [void](Split-Section -Text $shared -Name 'The shared AGENTS.md')
     }
     catch {
