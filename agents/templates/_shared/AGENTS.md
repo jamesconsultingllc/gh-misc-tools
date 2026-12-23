@@ -486,7 +486,7 @@ copy:
 ```bash
 git fetch origin
 git worktree add -b feature/descriptive-name ../myrepo-descriptive-name origin/develop
-cd ../myrepo-descriptive-name
+cd ../myrepo-descriptive-name || exit 1
 # No develop branch? Use the default branch instead, for example origin/main.
 ```
 
@@ -529,7 +529,7 @@ In a private repository, get the independent review of each branch's final head 
 # 1. Cut the release branch from the fetched develop tip, in its own worktree.
 git fetch origin
 git worktree add -b release/2.0.0 ../myrepo-release-2.0.0 origin/develop
-cd ../myrepo-release-2.0.0
+cd ../myrepo-release-2.0.0 || exit 1
 #    If the project has a version file, set the release-candidate version and
 #    commit it on its own (for NBGV: "version": "2.0.0-rc.{height}").
 git add -- version.json
@@ -547,7 +547,7 @@ gh pr create --base main --head release/2.0.0 --title "Release 2.0.0"
 #    branch from the fetched stable tip after step 2 merges:
 git fetch origin
 git worktree add -b chore/version-2.0.0 ../myrepo-version-2.0.0 origin/main
-cd ../myrepo-version-2.0.0
+cd ../myrepo-version-2.0.0 || exit 1
 #    set "version": "2.0.0" in version.json, then:
 git add -- version.json
 git commit -m "chore: bump version to 2.0.0"
@@ -567,7 +567,7 @@ git push origin v2.0.0
 #    own version value and nothing is written to main.
 git fetch origin
 git worktree add -b merge/2.0.0-into-develop ../myrepo-merge-2.0.0 origin/develop
-cd ../myrepo-merge-2.0.0
+cd ../myrepo-merge-2.0.0 || exit 1
 git merge --no-ff --no-commit origin/main
 #    Keep develop's version file (skip this line if there is none), resolve
 #    any other conflicts, then commit the merge:
@@ -583,7 +583,7 @@ gh pr create --base develop --title "Back-merge 2.0.0 into develop"
 ```bash
 git fetch origin
 git worktree add -b hotfix/2.0.1 ../myrepo-hotfix-2.0.1 origin/main
-cd ../myrepo-hotfix-2.0.1
+cd ../myrepo-hotfix-2.0.1 || exit 1
 # Fix with tests, commit, then bump the version file to 2.0.1 in its own commit.
 # Private repo: get the independent review of the final head first
 # (see Review Gates by Visibility).
