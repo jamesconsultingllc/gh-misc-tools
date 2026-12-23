@@ -54,8 +54,9 @@ conflicts and the owner's visual approval are separate. See
 
 - `PR` — the pull request number (required).
 - `OWNER`, `REPO` — default to the current `gh` repo context. Every `gh`
-  command below names `$OWNER/$REPO`, so all of them read and change the
-  same pull request, whichever folder you run them from.
+  command below that looks up the pull request by number names
+  `$OWNER/$REPO`, so all of them read and change the same pull request,
+  whichever folder you run them from.
 - `COPILOT_LOGIN` — the login GitHub returns for the Copilot reviewer on
   reviews and comments.
 
