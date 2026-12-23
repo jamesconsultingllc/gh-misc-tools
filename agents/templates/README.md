@@ -127,7 +127,9 @@ What the script does:
    should be. It checks them again after you confirm, and again right before
    each folder it creates, each backup, each write and each rollback step, so
    a folder that is swapped for a link while it waits is never written
-   through.
+   through. You may start in a linked repository folder: the script works
+   on the real folder it points to, and stops if that folder is later gone
+   or replaced by a link.
 4. Creates missing files and leaves matching files alone. If a file exists
    and differs, it shows the differences and stops without writing anything
    (exit code 2). Rerun with `-Replace` (alias `-Force`) to replace those
