@@ -110,9 +110,13 @@ Describe 'Add-AgentInstructions.ps1' {
             Get-ChildItem -LiteralPath $target -Force | Should -BeNullOrEmpty
         }
 
-        It 'writes nothing when a source file is empty' {
+        It 'writes nothing when a source file <Case>' -ForEach @(
+            @{ Case = 'is empty'; Text = "  `n" }
+            @{ Case = 'holds only a byte order mark'; Text = "$([char]0xFEFF)" }
+            @{ Case = 'holds only a byte order mark and blank lines'; Text = "$([char]0xFEFF)  `r`n" }
+        ) {
             $files = [ordered]@{} + $script:DefaultFiles
-            $files['src/AGENTS.md'] = "  `n"
+            $files['src/AGENTS.md'] = $Text
             Set-TemplateRoute -Files $files
             $r = Invoke-Installer @{ TargetRepo = $target; Template = 'client' }
 
