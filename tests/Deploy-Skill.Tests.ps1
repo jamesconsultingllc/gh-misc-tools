@@ -1,0 +1,392 @@
+BeforeAll {
+    . (Join-Path $PSScriptRoot 'TestHelpers.ps1')
+    $script:Deployer = Join-Path $PSScriptRoot '..' 'agents' 'skills' 'Deploy-Skill.ps1'
+    $script:Repo = 'repos/jamesconsultingllc/gh-misc-tools'
+    $script:Commit = 'c' * 40
+    $script:TreeSha = 'd' * 40
+    $script:Skill = 'my-skill'
+    $script:Files = [ordered]@{
+        'SKILL.md'            = "# My skill`n`nDo the thing.`n"
+        'references/guide.md' = "Guide v1`n"
+    }
+    $script:Utf8 = [Text.UTF8Encoding]::new($false)
+
+    # Git's own object id for the bytes, so the test does not reuse the
+    # script's hashing code.
+    function Get-GitId {
+        param([byte[]]$Bytes)
+        $tmp = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        [IO.File]::WriteAllBytes($tmp, $Bytes)
+        try { (git hash-object --no-filters -- $tmp).Trim() }
+        finally { Remove-Item -LiteralPath $tmp -Force }
+    }
+
+    # Registers the GitHub API responses for one skill at one commit.
+    # -Blobs lets a test replace the blob response for one path.
+    function Set-SkillSource {
+        param(
+            $Files = $script:Files,
+            [string]$Ref = 'main',
+            [object[]]$ExtraEntries = @(),
+            [hashtable]$Blobs = @{}
+        )
+        Set-GhRoute "GET $script:Repo/commits/$Ref" (New-GhResult -Json @{ sha = $script:Commit })
+        Set-GhRoute "GET $script:Repo/contents/agents/skills?ref=$script:Commit" (New-GhResult -Json @(
+                @{ name = $script:Skill; path = "agents/skills/$script:Skill"; type = 'dir'; sha = $script:TreeSha }
+                @{ name = 'other-skill'; path = 'agents/skills/other-skill'; type = 'dir'; sha = ('e' * 40) }
+                @{ name = 'Deploy-Skill.ps1'; path = 'agents/skills/Deploy-Skill.ps1'; type = 'file'; sha = ('f' * 40) }
+            ))
+        $entries = [Collections.Generic.List[object]]::new()
+        $dirs = [Collections.Generic.HashSet[string]]::new()
+        foreach ($path in $Files.Keys) {
+            $parts = $path.Split('/')
+            for ($i = 1; $i -lt $parts.Count; $i++) {
+                $dir = $parts[0..($i - 1)] -join '/'
+                if ($dirs.Add($dir)) { $entries.Add(@{ path = $dir; mode = '040000'; type = 'tree'; sha = ('a' * 40) }) }
+            }
+            $bytes = $script:Utf8.GetBytes($Files[$path])
+            $sha = Get-GitId $bytes
+            $entries.Add(@{ path = $path; mode = '100644'; type = 'blob'; sha = $sha; size = $bytes.Length })
+            $blob = if ($Blobs.ContainsKey($path)) { $Blobs[$path] } else {
+                New-GhResult -Json @{ sha = $sha; size = $bytes.Length; encoding = 'base64'; content = [Convert]::ToBase64String($bytes) }
+            }
+            Set-GhRoute "GET $script:Repo/git/blobs/$sha" $blob
+        }
+        foreach ($e in $ExtraEntries) { $entries.Add($e) }
+        Set-GhRoute "GET $script:Repo/git/trees/$($script:TreeSha)?recursive=1" (New-GhResult -Json @{
+                sha = $script:TreeSha; truncated = $false; tree = $entries.ToArray()
+            })
+    }
+
+    function Invoke-Deployer {
+        param([hashtable]$Parameters)
+        Invoke-ScriptUnderTest -Path $script:Deployer -Parameters $Parameters
+    }
+
+    function Write-Tree {
+        param([string]$Root, $Files)
+        foreach ($path in $Files.Keys) {
+            $full = Join-Path $Root $path
+            New-Item -ItemType Directory -Path (Split-Path -Parent $full) -Force | Out-Null
+            [IO.File]::WriteAllText($full, $Files[$path])
+        }
+    }
+
+    # Relative path (exact letter case) => text, for every file under $Root.
+    function Read-Tree {
+        param([string]$Root)
+        $map = [ordered]@{}
+        if (-not (Test-Path -LiteralPath $Root)) { return $map }
+        $prefix = (Get-Item -LiteralPath $Root).FullName.TrimEnd([IO.Path]::DirectorySeparatorChar).Length + 1
+        foreach ($f in Get-ChildItem -LiteralPath $Root -Recurse -File -Force | Sort-Object FullName) {
+            $map[$f.FullName.Substring($prefix).Replace('\', '/')] = [IO.File]::ReadAllText($f.FullName)
+        }
+        return $map
+    }
+
+    function Get-Leftover {
+        param([string]$Root)
+        @(Get-ChildItem -LiteralPath $Root -Recurse -Directory -Force -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -match '\.(new|old)-[0-9a-f]{12}$' })
+    }
+}
+
+Describe 'Deploy-Skill.ps1' {
+    BeforeEach {
+        Initialize-GhMock
+        Mock gh { Invoke-GhMock -Arguments $args }
+        $script:RealHome = $HOME
+        $fakeHome = Join-Path $TestDrive ('home-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $fakeHome | Out-Null
+        Set-Variable -Name HOME -Value $fakeHome -Scope Global -Force
+        if ($HOME -ne $fakeHome) { throw 'Could not point HOME at the test folder.' }
+        $repo = Join-Path $TestDrive ('repo-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $repo | Out-Null
+    }
+    AfterEach {
+        Set-Variable -Name HOME -Value $script:RealHome -Scope Global -Force
+    }
+
+    Context 'install choices' {
+        It 'installs per user under <Expected> for -Agent <Agent>' -ForEach @(
+            @{ Agent = 'copilot'; Expected = '.copilot/skills' }
+            @{ Agent = 'claude'; Expected = '.claude/skills' }
+            @{ Agent = 'neutral'; Expected = '.agents/skills' }
+        ) {
+            Set-SkillSource
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; Agent = $Agent }
+
+            $r.ExitCode | Should -Be 0
+            $installed = Read-Tree (Join-Path $fakeHome $Expected $script:Skill)
+            $installed.Keys | Should -Be @($script:Files.Keys | Sort-Object)
+            foreach ($k in $script:Files.Keys) { $installed[$k] | Should -BeExactly $script:Files[$k] }
+            $others = @('.copilot', '.claude', '.agents') | Where-Object { -not $Expected.StartsWith($_) }
+            foreach ($o in $others) { Join-Path $fakeHome $o | Should -Not -Exist }
+        }
+
+        It 'installs per user into all three folders by default' {
+            Set-SkillSource
+            $r = Invoke-Deployer @{ SkillName = $script:Skill }
+
+            $r.ExitCode | Should -Be 0
+            foreach ($root in '.copilot/skills', '.claude/skills', '.agents/skills') {
+                (Read-Tree (Join-Path $fakeHome $root $script:Skill)).Keys | Should -Be @($script:Files.Keys | Sort-Object)
+            }
+        }
+
+        It 'installs into a repository under .github, .claude and .agents' {
+            Set-SkillSource
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo }
+
+            $r.ExitCode | Should -Be 0
+            foreach ($root in '.github/skills', '.claude/skills', '.agents/skills') {
+                (Read-Tree (Join-Path $repo $root $script:Skill))['SKILL.md'] | Should -BeExactly $script:Files['SKILL.md']
+            }
+            Get-ChildItem -LiteralPath $fakeHome -Force | Should -BeNullOrEmpty
+        }
+
+        It 'reads every file from the one commit that -Ref resolved to' {
+            Set-SkillSource -Ref 'v1.2.0'
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; Agent = 'copilot'; Ref = 'v1.2.0' }
+
+            $r.ExitCode | Should -Be 0
+            $r.Output | Should -Match "at $script:Commit \(v1\.2\.0\)"
+            $refs = @($global:GhMockCalls | Where-Object { $_.Path -like '*ref=*' })
+            $refs | Should -Not -BeNullOrEmpty
+            $refs | ForEach-Object { $_.Path | Should -Match "ref=$script:Commit$" }
+            $global:GhMockCalls | Where-Object { $_.Method -ne 'GET' } | Should -BeNullOrEmpty
+        }
+    }
+
+    Context 'arguments' {
+        It 'rejects an explicitly blank -TargetRepoPath (<Label>) instead of installing per user' -ForEach @(
+            @{ Label = 'empty'; Value = '' }
+            @{ Label = 'spaces'; Value = '   ' }
+        ) {
+            Set-SkillSource
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $Value }
+
+            $r.ExitCode | Should -Be 2
+            $r.Error | Should -Match 'TargetRepoPath is blank'
+            $global:GhMockCalls | Should -BeNullOrEmpty
+            Get-ChildItem -LiteralPath $fakeHome -Force | Should -BeNullOrEmpty
+        }
+
+        It 'rejects the skill name <Name>' -ForEach @(
+            @{ Name = '' }, @{ Name = '.' }, @{ Name = '..' }, @{ Name = '../templates' }
+            @{ Name = 'a/b' }, @{ Name = 'a\b' }, @{ Name = '-x' }, @{ Name = 'two words' }
+        ) {
+            $r = Invoke-Deployer @{ SkillName = $Name; TargetRepoPath = $repo }
+
+            $r.ExitCode | Should -Be 2
+            $r.Error | Should -Match 'Invalid skill name'
+            $global:GhMockCalls | Should -BeNullOrEmpty
+            Get-ChildItem -LiteralPath $repo -Force | Should -BeNullOrEmpty
+        }
+
+        It 'fails when the target repository folder does not exist' {
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = (Join-Path $TestDrive 'missing') }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match 'not found'
+            $global:GhMockCalls | Should -BeNullOrEmpty
+        }
+    }
+
+    Context 'source checks' {
+        It 'fails when the skill does not exist and lists the available skills' {
+            Set-SkillSource
+            $r = Invoke-Deployer @{ SkillName = 'no-such-skill'; TargetRepoPath = $repo }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match "Skill 'no-such-skill' was not found"
+            $r.Error | Should -Match 'Available: my-skill, other-skill'
+            Get-ChildItem -LiteralPath $repo -Force | Should -BeNullOrEmpty
+        }
+
+        It 'fails on a skill name that differs only in letter case and suggests the right one' {
+            Set-SkillSource
+            $r = Invoke-Deployer @{ SkillName = 'My-Skill'; TargetRepoPath = $repo }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match "Did you mean 'my-skill'"
+            Get-ChildItem -LiteralPath $repo -Force | Should -BeNullOrEmpty
+        }
+
+        It 'fails and writes nothing when a read fails' {
+            Set-GhRoute "GET $script:Repo/commits/main" (New-GhError -Status 502 -Text 'Bad Gateway')
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match 'HTTP 502'
+            $r.Error | Should -Match 'Nothing was changed'
+            Get-ChildItem -LiteralPath $repo -Force | Should -BeNullOrEmpty
+        }
+
+        It 'fails when the file list is truncated' {
+            Set-SkillSource
+            Set-GhRoute "GET $script:Repo/git/trees/$($script:TreeSha)?recursive=1" (New-GhResult -Json @{ sha = $script:TreeSha; truncated = $true; tree = @() })
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match 'truncated'
+        }
+
+        It 'rejects the listed path <Path>' -ForEach @(
+            @{ Path = '../escape.md' }, @{ Path = 'references/../../escape.md' }, @{ Path = '/abs.md' }
+            @{ Path = 'C:/abs.md' }, @{ Path = 'a\b.md' }, @{ Path = 'trailing./x.md' }
+        ) {
+            Set-SkillSource -ExtraEntries @(@{ path = $Path; mode = '100644'; type = 'blob'; sha = ('1' * 40); size = 1 })
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match 'unsafe path'
+            Get-ChildItem -LiteralPath $repo -Force | Should -BeNullOrEmpty
+            Join-Path $TestDrive 'escape.md' | Should -Not -Exist
+        }
+
+        It 'rejects two paths that differ only in letter case' {
+            $files = [Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
+            $files['SKILL.md'] = "a`n"; $files['Notes.md'] = "b`n"; $files['notes.md'] = "c`n"
+            Set-SkillSource -Files $files
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match 'differ only in letter case'
+        }
+
+        It 'rejects a link (mode 120000) in the skill' {
+            Set-SkillSource -ExtraEntries @(@{ path = 'link.md'; mode = '120000'; type = 'blob'; sha = ('1' * 40); size = 9 })
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match 'Links are not supported'
+        }
+
+        It 'fails when the skill has no SKILL.md' {
+            Set-SkillSource -Files ([ordered]@{ 'README.md' = "x`n" })
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match 'no SKILL.md'
+        }
+
+        It 'keeps the installed skill when a download partly fails' {
+            $root = Join-Path $repo '.github/skills' $script:Skill
+            Write-Tree $root ([ordered]@{ 'SKILL.md' = "old`n"; 'references/guide.md' = "old guide`n" })
+            $before = Get-TreeSnapshot $repo
+            Set-SkillSource -Blobs @{ 'references/guide.md' = (New-GhError -Status 500 -Text 'Server Error') }
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo; Agent = 'copilot' }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match 'references/guide.md: GET .* failed'
+            $r.Error | Should -Match 'incomplete\. Nothing was changed'
+            Get-TreeSnapshot $repo | Should -Be $before
+            Get-Leftover $repo | Should -BeNullOrEmpty
+        }
+
+        It 'rejects a download whose content does not match its git hash' {
+            $bytes = $script:Utf8.GetBytes("Guide v2`n")
+            $bytes.Length | Should -Be $script:Utf8.GetByteCount($script:Files['references/guide.md'])
+            Set-SkillSource -Blobs @{ 'references/guide.md' = (New-GhResult -Json @{
+                        encoding = 'base64'; size = $bytes.Length; content = [Convert]::ToBase64String($bytes)
+                    })
+            }
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match 'does not match its git hash'
+            Get-ChildItem -LiteralPath $repo -Force | Should -BeNullOrEmpty
+        }
+    }
+
+    Context 'existing installs' {
+        It 'replaces the whole skill and removes files that were removed upstream' {
+            $root = Join-Path $repo '.github/skills' $script:Skill
+            Write-Tree $root ([ordered]@{ 'SKILL.md' = "old`n"; 'references/guide.md' = $script:Files['references/guide.md']; 'stale.md' = "gone`n" })
+            Set-SkillSource
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo; Agent = 'copilot' }
+
+            $r.ExitCode | Should -Be 0
+            $installed = Read-Tree $root
+            $installed.Keys | Should -Be @($script:Files.Keys | Sort-Object)
+            $installed['SKILL.md'] | Should -BeExactly $script:Files['SKILL.md']
+            $r.Output | Should -Match '0 added, 1 changed, 1 removed'
+            $r.Output | Should -Match 'removed stale\.md'
+            Get-Leftover $repo | Should -BeNullOrEmpty
+        }
+
+        It 'changes nothing when the installed skill already matches' {
+            Set-SkillSource
+            (Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo }).ExitCode | Should -Be 0
+            $before = Get-TreeSnapshot $repo
+            $stamps = Get-ChildItem -LiteralPath $repo -Recurse -Force | ForEach-Object { "$($_.FullName)|$($_.LastWriteTimeUtc.Ticks)" }
+
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo }
+
+            $r.ExitCode | Should -Be 0
+            $r.Output | Should -Match 'already up to date'
+            Get-TreeSnapshot $repo | Should -Be $before
+            Get-ChildItem -LiteralPath $repo -Recurse -Force | ForEach-Object { "$($_.FullName)|$($_.LastWriteTimeUtc.Ticks)" } | Should -Be $stamps
+        }
+
+        It 'fixes a file name that differs only in letter case' {
+            $root = Join-Path $repo '.github/skills' $script:Skill
+            Write-Tree $root ([ordered]@{ 'skill.md' = $script:Files['SKILL.md']; 'references/guide.md' = $script:Files['references/guide.md'] })
+            Set-SkillSource
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo; Agent = 'copilot' }
+
+            $r.ExitCode | Should -Be 0
+            $r.Output | Should -Match '1 added, 0 changed, 1 removed'
+            @(Get-ChildItem -LiteralPath $root -File).Name | Should -BeExactly @('SKILL.md')
+        }
+
+        It 'puts every folder back when a later write fails' {
+            $old = [ordered]@{ 'SKILL.md' = "old`n"; 'old-only.md' = "keep me`n" }
+            foreach ($root in '.github/skills', '.claude/skills') { Write-Tree (Join-Path $repo $root $script:Skill) $old }
+            $before = Get-TreeSnapshot $repo
+            Set-SkillSource
+            Mock Rename-Item { Microsoft.PowerShell.Management\Rename-Item -LiteralPath $LiteralPath -NewName $NewName }
+            Mock Rename-Item { throw 'simulated write failure' } -ParameterFilter {
+                $NewName -eq 'my-skill' -and $LiteralPath -match '[\\/]\.agents[\\/]skills[\\/]\.my-skill\.new-'
+            }
+
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match 'simulated write failure'
+            $r.Error | Should -Match 'put back as it was'
+            Get-TreeSnapshot $repo | Should -Be $before
+            Get-Leftover $repo | Should -BeNullOrEmpty
+            Join-Path $repo '.agents' | Should -Not -Exist
+        }
+
+        It 'fails when a folder it needs is a file' {
+            New-Item -ItemType Directory -Path (Join-Path $repo '.claude') | Out-Null
+            [IO.File]::WriteAllText((Join-Path $repo '.claude/skills'), 'not a folder')
+            $before = Get-TreeSnapshot $repo
+            Set-SkillSource
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match 'is a file, but a folder is needed'
+            Get-TreeSnapshot $repo | Should -Be $before
+            Join-Path $repo '.github' | Should -Not -Exist
+        }
+
+        It 'refuses to replace an install folder that is a link' {
+            $elsewhere = Join-Path $TestDrive ('elsewhere-' + [guid]::NewGuid().ToString('N'))
+            Write-Tree $elsewhere ([ordered]@{ 'SKILL.md' = "linked`n" })
+            $parent = Join-Path $repo '.github/skills'
+            New-Item -ItemType Directory -Path $parent -Force | Out-Null
+            $type = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+            New-Item -ItemType $type -Path (Join-Path $parent $script:Skill) -Target $elsewhere | Out-Null
+            Set-SkillSource
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo; Agent = 'copilot' }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match 'is a link'
+            [IO.File]::ReadAllText((Join-Path $elsewhere 'SKILL.md')) | Should -BeExactly "linked`n"
+        }
+    }
+}

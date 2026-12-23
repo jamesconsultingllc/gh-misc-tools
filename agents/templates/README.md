@@ -81,8 +81,10 @@ gh extension upgrade gh-misc-tools
 ```
 
 Writes to `.github/skills/`, `.claude/skills/`, and `.agents/skills/` by
-default when `-TargetRepoPath` is supplied; otherwise installs globally
-under `~/.copilot/skills/`, `~/.claude/skills/`, `~/.agents/skills/`.
+default when `-TargetRepoPath` is supplied; otherwise installs per user
+under `~/.copilot/skills/`, `~/.claude/skills/`, `~/.agents/skills/`. A blank
+`-TargetRepoPath` is an error. Each install takes every file from one commit,
+checks each file's git hash, and replaces the skill folder as a whole.
 
 Then in your agent chat:
 

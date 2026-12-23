@@ -1,182 +1,449 @@
 <#
 .SYNOPSIS
-    Deploys an agent skill from gh-misc-tools either globally (per-user) or into
-    a specific repository.
+    Installs one agent skill from gh-misc-tools, per user or into a repository.
 
 .DESCRIPTION
-    Pulls a skill (SKILL.md + references/) from jamesconsultingllc/gh-misc-tools
-    via the GitHub API and writes it where local agents (Copilot, Claude) can
-    discover it.
+    Reads the folder agents/skills/<SkillName> from GitHub and installs it
+    where local agents (Copilot, Claude and others) find it.
 
-    When -TargetRepoPath is omitted, the skill is installed globally under the
-    user's home directory:
+      1. Resolve -Ref to one commit. Every file comes from that commit.
+      2. List the skill's files in one call and check every path.
+      3. Download every file and check its size and git hash.
+      4. Write the complete skill next to each install folder, then swap it
+         in. If any step fails, every install folder is put back as it was.
+
+    The whole skill folder is replaced, so files removed upstream are removed
+    here too. Skill files are owned upstream. For AGENTS.md content, which
+    repositories customize, use the apply-agent-instructions skill instead.
+
+    Leave out -TargetRepoPath for a per-user install:
         ~/.copilot/skills/<SkillName>/
         ~/.claude/skills/<SkillName>/
         ~/.agents/skills/<SkillName>/
 
-    When -TargetRepoPath is supplied, the skill is installed into that repo:
+    Pass -TargetRepoPath to install into that repository:
         <repo>/.github/skills/<SkillName>/   (copilot)
         <repo>/.claude/skills/<SkillName>/   (claude)
         <repo>/.agents/skills/<SkillName>/   (neutral)
 
-    Skill files are upstream-owned tooling, so this overwrites by design.
-    For AGENTS.md content (which has repo-specific customizations), use the
-    apply-agent-instructions skill instead.
-
-.PARAMETER TargetRepoPath
-    Optional path to a target repository's working tree. May be absolute or
-    relative (relative paths are resolved against the current directory).
-    When omitted, the skill is installed globally under the user's home
-    directory (see DESCRIPTION).
+    A blank -TargetRepoPath is an error. It never falls back to a per-user
+    install.
 
 .PARAMETER SkillName
-    Skill folder name under agents/skills/ in gh-misc-tools (e.g. 'apply-agent-instructions').
+    One skill folder name under agents/skills/ (for example
+    'apply-agent-instructions'). Run 'gh misc-tools list' to see them.
+
+.PARAMETER TargetRepoPath
+    Path to a repository's working tree, absolute or relative to the current
+    folder. Leave it out for a per-user install.
 
 .PARAMETER Agent
-    Which agent convention(s) to deploy under. One of: copilot, claude, neutral, all.
-    Defaults to 'all'.
+    Which agent folders to install into: copilot, claude, neutral or all.
+    Defaults to all.
 
 .PARAMETER SourceOwner
-    GitHub org/user hosting gh-misc-tools. Defaults to 'jamesconsultingllc'.
+    GitHub owner of the source repository. Defaults to 'jamesconsultingllc'.
 
 .PARAMETER SourceRepo
-    Repo name. Defaults to 'gh-misc-tools'.
+    Source repository name. Defaults to 'gh-misc-tools'.
 
 .PARAMETER Ref
-    Git ref (branch/tag/sha). Defaults to 'main'.
+    Branch, tag or commit to install from. Defaults to 'main'. It is resolved
+    to one commit before any file is read.
 
 .EXAMPLE
     ./Deploy-Skill.ps1 -SkillName iterate-pr-review
-    # Global install: ~/.copilot/skills/iterate-pr-review, etc.
+    # Per-user install: ~/.copilot/skills/iterate-pr-review and the others.
 
 .EXAMPLE
     ./Deploy-Skill.ps1 -SkillName iterate-pr-review -Agent copilot
-    # Global install, copilot only: ~/.copilot/skills/iterate-pr-review
+    # Per-user install for Copilot only.
 
 .EXAMPLE
-    ./Deploy-Skill.ps1 -TargetRepoPath E:\rajfinancial -SkillName apply-agent-instructions
-    # Repo-local install under E:\rajfinancial\.github\skills\..., etc.
+    ./Deploy-Skill.ps1 -TargetRepoPath ~/src/my-api -SkillName apply-agent-instructions
+    # Installs under ~/src/my-api/.github/skills/ and the others.
+
+.NOTES
+    Exit codes:
+      0  Installed, or already up to date.
+      1  Failed. Nothing was changed, or every change was rolled back.
+      2  Invalid arguments. Nothing was read or written.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory, Position = 0)]
+    [AllowEmptyString()]
     [string]$SkillName,
 
+    [AllowEmptyString()]
     [string]$TargetRepoPath,
 
     [ValidateSet('copilot', 'claude', 'neutral', 'all')]
     [string]$Agent = 'all',
 
+    [ValidatePattern('^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$')]
     [string]$SourceOwner = 'jamesconsultingllc',
-    [string]$SourceRepo  = 'gh-misc-tools',
-    [string]$Ref         = 'main'
+
+    [ValidatePattern('^(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$')]
+    [string]$SourceRepo = 'gh-misc-tools',
+
+    [ValidatePattern('^(?!.*\.\.)(?!.*//)[A-Za-z0-9][A-Za-z0-9._/-]*(?<!/)$')]
+    [string]$Ref = 'main'
 )
 
+Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 
-if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
-    throw "GitHub CLI 'gh' is required. Install from https://cli.github.com/"
+$SkillNamePattern = '^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$'
+
+function Write-Failure {
+    param([string]$Message)
+    [Console]::Error.WriteLine("error: $Message")
 }
 
-# Treat null/empty -TargetRepoPath as if it were not supplied, so callers
-# splatting from environments where the value may be empty still get the
-# expected global-install behavior.
-$globalInstall = -not $PSBoundParameters.ContainsKey('TargetRepoPath') -or
-                 [string]::IsNullOrWhiteSpace($TargetRepoPath)
-
-if ($globalInstall) {
-    $homeDir = $HOME
-    if ([string]::IsNullOrWhiteSpace($homeDir)) {
-        $homeDir = [Environment]::GetFolderPath('UserProfile')
-    }
-    if ([string]::IsNullOrWhiteSpace($homeDir)) {
-        $homeDir = if ($env:HOME) { $env:HOME } else { $env:USERPROFILE }
-    }
-    if ([string]::IsNullOrWhiteSpace($homeDir)) {
-        throw "Could not resolve user home directory."
-    }
-    $installBase = $homeDir
-    $rootsByAgent = @{
-        copilot = '.copilot/skills'
-        claude  = '.claude/skills'
-        neutral = '.agents/skills'
-    }
-    Write-Host "Installing globally under $installBase" -ForegroundColor Cyan
-}
-else {
-    if (-not (Test-Path -LiteralPath $TargetRepoPath -PathType Container)) {
-        throw "Target repo path is not an existing directory: $TargetRepoPath"
-    }
-    $installBase = (Resolve-Path -LiteralPath $TargetRepoPath).Path
-    $rootsByAgent = @{
-        copilot = '.github/skills'
-        claude  = '.claude/skills'
-        neutral = '.agents/skills'
-    }
-    Write-Host "Installing into repo $installBase" -ForegroundColor Cyan
+function Get-Prop {
+    param($Object, [string]$Name)
+    if ($null -eq $Object -or $Object -is [array]) { return $null }
+    $prop = $Object.PSObject.Properties[$Name]
+    if ($prop) { return $prop.Value }
+    return $null
 }
 
-$destRoots = switch ($Agent) {
-    'copilot' { @($rootsByAgent.copilot) }
-    'claude'  { @($rootsByAgent.claude) }
-    'neutral' { @($rootsByAgent.neutral) }
-    'all'     { @($rootsByAgent.copilot, $rootsByAgent.claude, $rootsByAgent.neutral) }
+# Runs gh and returns its exit code, standard output and standard error.
+# The exit code is checked by every caller.
+function Invoke-Gh {
+    param([Parameter(Mandatory)][string[]]$Arguments)
+    # Collect stderr as error records instead of letting them stop the script.
+    $ErrorActionPreference = 'Continue'
+    $global:LASTEXITCODE = 0
+    $all = & gh @Arguments 2>&1
+    $code = $LASTEXITCODE
+    $out = foreach ($item in $all) { if ($item -isnot [Management.Automation.ErrorRecord]) { $item } }
+    $err = (@(foreach ($item in $all) { if ($item -is [Management.Automation.ErrorRecord]) { $item.Exception.Message } }) -join ' ').Trim()
+    [pscustomobject]@{ ExitCode = $code; Output = (@($out) -join "`n"); Error = $err }
 }
 
-$skillSourcePath = "agents/skills/$SkillName"
+function Get-GhJson {
+    param([Parameter(Mandatory)][string]$ApiPath)
+    $r = Invoke-Gh -Arguments @('api', '-X', 'GET', $ApiPath)
+    if ($r.ExitCode -ne 0) {
+        $msg = if ($r.Error) { $r.Error } else { "gh exited with code $($r.ExitCode)" }
+        throw "GET $ApiPath failed: $msg"
+    }
+    try {
+        return ($r.Output | ConvertFrom-Json)
+    }
+    catch {
+        throw "GET $ApiPath returned data that is not valid JSON."
+    }
+}
 
-function Get-SkillFiles {
-    param([string]$ApiPath)
+# A path from the source tree must be relative, use forward slashes and
+# stay inside the skill folder on every operating system.
+function Test-SafeRelativePath {
+    param([string]$Path)
+    if ([string]::IsNullOrEmpty($Path) -or $Path.Length -gt 400) { return $false }
+    if ($Path -match '[\\:*?"<>|\x00-\x1f]') { return $false }
+    foreach ($segment in $Path.Split('/')) {
+        if (($segment -in @('', '.', '..')) -or $segment.EndsWith('.') -or $segment.EndsWith(' ')) { return $false }
+    }
+    return $true
+}
 
-    $items = gh api "repos/$SourceOwner/$SourceRepo/contents/$ApiPath`?ref=$Ref" | ConvertFrom-Json
-    foreach ($item in $items) {
-        if ($item.type -eq 'file') {
-            [pscustomobject]@{
-                RelativePath = $item.path.Substring($skillSourcePath.Length).TrimStart('/')
-                DownloadUrl  = $item.download_url
+# Git names each file by the hash of "blob <size>\0<content>": SHA-1 for a
+# 40-character name, SHA-256 for a 64-character name. Matching it proves the
+# download is the file the tree listed.
+function Get-GitBlobId {
+    param([byte[]]$Bytes, [int]$Length)
+    $header = [Text.Encoding]::ASCII.GetBytes("blob $($Bytes.Length)`0")
+    $data = [byte[]]::new($header.Length + $Bytes.Length)
+    [Array]::Copy($header, $data, $header.Length)
+    [Array]::Copy($Bytes, 0, $data, $header.Length, $Bytes.Length)
+    $hash = if ($Length -eq 64) { [Security.Cryptography.SHA256]::HashData($data) } else { [Security.Cryptography.SHA1]::HashData($data) }
+    return [Convert]::ToHexString($hash).ToLowerInvariant()
+}
+
+function Test-IsLink {
+    param([IO.FileSystemInfo]$Item)
+    return [bool]($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)
+}
+
+# Relative path (with forward slashes, exact letter case) to SHA-256 of
+# every file in an installed skill folder.
+function Get-InstalledFile {
+    param([string]$Folder)
+    $map = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+    $prefix = $Folder.TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+    foreach ($item in Get-ChildItem -LiteralPath $Folder -Recurse -Force) {
+        if (Test-IsLink $item) { throw "$($item.FullName) is a link. Remove it or install by hand." }
+        if ($item.PSIsContainer) { continue }
+        $relative = $item.FullName.Substring($prefix.Length).Replace([IO.Path]::DirectorySeparatorChar, '/')
+        $map[$relative] = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash
+    }
+    return $map
+}
+
+function Undo-Install {
+    param($Targets, $CreatedDirs)
+    $ok = $true
+    for ($i = $Targets.Count - 1; $i -ge 0; $i--) {
+        $t = $Targets[$i]
+        try {
+            if ($t.State -eq 'swapped') {
+                Remove-Item -LiteralPath $t.Final -Recurse -Force
+                $t.State = if ($t.HadOld) { 'moved-old' } else { 'planned' }
+            }
+            if ($t.State -eq 'moved-old') {
+                Rename-Item -LiteralPath $t.Old -NewName $t.Leaf
+                $t.State = 'planned'
+            }
+            if (Test-Path -LiteralPath $t.New) { Remove-Item -LiteralPath $t.New -Recurse -Force }
+        }
+        catch {
+            $ok = $false
+            Write-Failure "Could not restore $($t.Final): $($_.Exception.Message)"
+        }
+    }
+    for ($i = $CreatedDirs.Count - 1; $i -ge 0; $i--) {
+        $dir = $CreatedDirs[$i]
+        if ((Test-Path -LiteralPath $dir) -and -not (Get-ChildItem -LiteralPath $dir -Force)) {
+            Remove-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue
+        }
+    }
+    return $ok
+}
+
+try {
+    # 1. Check the arguments before reading anything.
+    if ($SkillName -notmatch $SkillNamePattern) {
+        Write-Failure ("Invalid skill name '$SkillName'. Pass one folder name from 'gh misc-tools list', " +
+            'such as iterate-pr-review.')
+        exit 2
+    }
+    $repoInstall = $PSBoundParameters.ContainsKey('TargetRepoPath')
+    if ($repoInstall -and [string]::IsNullOrWhiteSpace($TargetRepoPath)) {
+        Write-Failure '-TargetRepoPath is blank. Pass a repository folder, or leave the option out for a per-user install.'
+        exit 2
+    }
+    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
+        Write-Failure 'The GitHub CLI (gh) is required. Install it from https://cli.github.com/'
+        exit 1
+    }
+
+    if ($repoInstall) {
+        if (-not (Test-Path -LiteralPath $TargetRepoPath -PathType Container)) {
+            Write-Failure "Target repository folder not found: $TargetRepoPath"
+            exit 1
+        }
+        $installBase = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $TargetRepoPath).ProviderPath)
+        $rootsByAgent = [ordered]@{ copilot = '.github/skills'; claude = '.claude/skills'; neutral = '.agents/skills' }
+    }
+    else {
+        $homeDir = $HOME
+        if ([string]::IsNullOrWhiteSpace($homeDir)) { $homeDir = [Environment]::GetFolderPath('UserProfile') }
+        if ([string]::IsNullOrWhiteSpace($homeDir)) { throw 'Could not find your home folder.' }
+        $installBase = [IO.Path]::GetFullPath($homeDir)
+        $rootsByAgent = [ordered]@{ copilot = '.copilot/skills'; claude = '.claude/skills'; neutral = '.agents/skills' }
+    }
+    $roots = if ($Agent -eq 'all') { @($rootsByAgent.Values) } else { @($rootsByAgent[$Agent]) }
+
+    # 2. Resolve one commit so every file comes from the same revision.
+    $source = "$SourceOwner/$SourceRepo"
+    $commit = Get-Prop (Get-GhJson -ApiPath "repos/$source/commits/$Ref") 'sha'
+    if ($commit -notmatch '^[0-9a-f]{40}(?:[0-9a-f]{24})?$') { throw "Could not resolve '$Ref' in $source to a commit." }
+    Write-Host "Source: $source at $commit ($Ref)"
+
+    # 3. Find the skill folder at that commit.
+    $listing = @(Get-GhJson -ApiPath "repos/$source/contents/agents/skills?ref=$commit")
+    $folders = @($listing | Where-Object { (Get-Prop $_ 'type') -eq 'dir' })
+    $entry = $folders | Where-Object { (Get-Prop $_ 'name') -ceq $SkillName } | Select-Object -First 1
+    if (-not $entry) {
+        $message = "Skill '$SkillName' was not found in $source at $commit."
+        $names = @($folders | ForEach-Object { Get-Prop $_ 'name' })
+        $nearest = $names | Where-Object { $_ -ieq $SkillName } | Select-Object -First 1
+        if ($nearest) { $message += " Names are case-sensitive. Did you mean '$nearest'?" }
+        elseif ($names.Count -gt 0) { $message += " Available: $($names -join ', ')." }
+        Write-Failure $message
+        exit 1
+    }
+    $returnedPath = Get-Prop $entry 'path'
+    if ($returnedPath -cne "agents/skills/$SkillName") {
+        throw "GitHub returned '$returnedPath' when 'agents/skills/$SkillName' was requested."
+    }
+    $treeSha = Get-Prop $entry 'sha'
+    if ($treeSha -notmatch '^[0-9a-f]{40}(?:[0-9a-f]{24})?$') { throw "GitHub returned no valid folder id for $SkillName." }
+
+    # 4. List every file of the skill in one call and check each path.
+    $tree = Get-GhJson -ApiPath "repos/$source/git/trees/$($treeSha)?recursive=1"
+    if ((Get-Prop $tree 'truncated') -eq $true) { throw "GitHub truncated the file list of $SkillName. Install it from a local checkout." }
+    $files = [Collections.Generic.List[object]]::new()
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($e in @(Get-Prop $tree 'tree')) {
+        $path = [string](Get-Prop $e 'path')
+        $type = Get-Prop $e 'type'
+        if (-not (Test-SafeRelativePath $path)) { throw "The skill lists an unsafe path: '$path'." }
+        if (-not $seen.Add($path)) { throw "The skill has two paths that differ only in letter case: '$path'." }
+        if ($type -eq 'tree') { continue }
+        if ($type -ne 'blob') { throw "'$path' is a $type, not a file. Submodules are not supported." }
+        $mode = Get-Prop $e 'mode'
+        if ($mode -notin '100644', '100755') { throw "'$path' has mode $mode. Links are not supported." }
+        $sha = Get-Prop $e 'sha'
+        $size = Get-Prop $e 'size'
+        if (($sha -notmatch '^[0-9a-f]{40}(?:[0-9a-f]{24})?$') -or (($size -isnot [long]) -and ($size -isnot [int])) -or ($size -lt 0)) {
+            throw "GitHub returned no valid id or size for '$path'."
+        }
+        $files.Add([pscustomobject]@{ Path = $path; Sha = $sha; Size = [long]$size; Bytes = $null })
+    }
+    if (-not ($files | Where-Object { $_.Path -ceq 'SKILL.md' })) {
+        throw "agents/skills/$SkillName has no SKILL.md at $commit."
+    }
+
+    # 5. Download and check every file before anything is written.
+    $failures = @()
+    foreach ($f in $files) {
+        try {
+            $blob = Get-GhJson -ApiPath "repos/$source/git/blobs/$($f.Sha)"
+            if ((Get-Prop $blob 'encoding') -ne 'base64') { throw 'GitHub did not return base64 content.' }
+            $encoded = ([string](Get-Prop $blob 'content')) -replace '\s', ''
+            $bytes = [Convert]::FromBase64String($encoded)
+            if ($bytes.Length -ne $f.Size) { throw "got $($bytes.Length) bytes, expected $($f.Size)." }
+            if ((Get-GitBlobId -Bytes $bytes -Length $f.Sha.Length) -ne $f.Sha) { throw 'the content does not match its git hash.' }
+            $f.Bytes = $bytes
+        }
+        catch {
+            $failures += "$($f.Path): $($_.Exception.Message)"
+        }
+    }
+    if ($failures.Count -gt 0) {
+        foreach ($m in $failures) { Write-Failure $m }
+        Write-Failure "The download of $SkillName is incomplete. Nothing was changed."
+        exit 1
+    }
+    Write-Host "Checked $($files.Count) file(s)."
+
+    # 6. Check each install folder and compare it with the download.
+    $id = [guid]::NewGuid().ToString('N').Substring(0, 12)
+    $wanted = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+    foreach ($f in $files) {
+        $wanted[$f.Path] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([byte[]]$f.Bytes))
+    }
+    $targets = foreach ($root in $roots) {
+        $parent = [IO.Path]::GetFullPath([IO.Path]::Combine($installBase, $root))
+        if ($repoInstall) {
+            $current = $installBase
+            foreach ($segment in $root.Split('/')) {
+                $current = Join-Path $current $segment
+                if (Test-Path -LiteralPath $current) {
+                    $item = Get-Item -LiteralPath $current -Force
+                    if (-not $item.PSIsContainer) { throw "$current is a file, but a folder is needed there." }
+                    if (Test-IsLink $item) { throw "$current is a link. Remove the link or install by hand." }
+                }
             }
         }
-        elseif ($item.type -eq 'dir') {
-            Get-SkillFiles -ApiPath $item.path
+        elseif ((Test-Path -LiteralPath $parent) -and -not (Test-Path -LiteralPath $parent -PathType Container)) {
+            throw "$parent is a file, but a folder is needed there."
+        }
+        $final = Join-Path $parent $SkillName
+        $existing = $null
+        if (Test-Path -LiteralPath $final) {
+            $item = Get-Item -LiteralPath $final -Force
+            if (-not $item.PSIsContainer) { throw "$final is a file, but a folder is needed there." }
+            if (Test-IsLink $item) { throw "$final is a link. Remove the link or install by hand." }
+            try { $existing = Get-InstalledFile -Folder $final }
+            catch { throw "Cannot read the installed skill at ${final}: $($_.Exception.Message)" }
+        }
+        $added = @(); $changed = @(); $removed = @()
+        foreach ($key in $wanted.Keys) {
+            if ($null -eq $existing -or -not $existing.ContainsKey($key)) { $added += $key }
+            elseif ($existing[$key] -ne $wanted[$key]) { $changed += $key }
+        }
+        if ($null -ne $existing) {
+            foreach ($key in $existing.Keys) { if (-not $wanted.ContainsKey($key)) { $removed += $key } }
+        }
+        [pscustomobject]@{
+            Parent = $parent; Final = $final; Leaf = $SkillName
+            New = Join-Path $parent ".$SkillName.new-$id"; Old = Join-Path $parent ".$SkillName.old-$id"
+            HadOld = ($null -ne $existing)
+            Added = $added; Changed = $changed; Removed = $removed
+            Unchanged = ($null -ne $existing -and ($added.Count + $changed.Count + $removed.Count) -eq 0)
+            State = 'planned'
         }
     }
-}
-
-Write-Host "Fetching skill '$SkillName' from $SourceOwner/$SourceRepo@$Ref ..." -ForegroundColor Cyan
-$files = @(Get-SkillFiles -ApiPath $skillSourcePath)
-
-if ($files.Count -eq 0) {
-    throw "No files found at $skillSourcePath in $SourceOwner/$SourceRepo@$Ref"
-}
-
-Write-Host "Found $($files.Count) file(s)." -ForegroundColor Green
-
-foreach ($root in $destRoots) {
-    $skillRoot = Join-Path $installBase (Join-Path $root $SkillName)
-    Write-Host ""
-    Write-Host "Deploying to $skillRoot" -ForegroundColor Cyan
-
-    if (-not (Test-Path $skillRoot)) {
-        New-Item -ItemType Directory -Path $skillRoot -Force | Out-Null
+    $targets = @($targets)
+    $toInstall = @($targets | Where-Object { -not $_.Unchanged })
+    if ($toInstall.Count -eq 0) {
+        foreach ($t in $targets) { Write-Host "  Unchanged: $($t.Final)" }
+        Write-Host "Skill '$SkillName' is already up to date."
+        exit 0
     }
 
-    foreach ($file in $files) {
-        $destPath = Join-Path $skillRoot $file.RelativePath
-        $destDir  = Split-Path -Parent $destPath
-        if (-not (Test-Path $destDir)) {
-            New-Item -ItemType Directory -Path $destDir -Force | Out-Null
+    # 7. Write the complete skill next to each folder, then swap it in.
+    $createdDirs = [Collections.Generic.List[string]]::new()
+    $sep = [IO.Path]::DirectorySeparatorChar
+    try {
+        foreach ($t in $toInstall) {
+            $missing = [Collections.Generic.List[string]]::new()
+            $probe = $t.Parent
+            while (-not (Test-Path -LiteralPath $probe)) { $missing.Insert(0, $probe); $probe = Split-Path -Parent $probe }
+            foreach ($m in $missing) { [void][IO.Directory]::CreateDirectory($m); $createdDirs.Add($m) }
+
+            $newPrefix = $t.New + $sep
+            foreach ($f in $files) {
+                $dest = [IO.Path]::GetFullPath([IO.Path]::Combine($t.New, $f.Path.Replace('/', $sep)))
+                if (-not $dest.StartsWith($newPrefix, [StringComparison]::Ordinal)) { throw "'$($f.Path)' resolves outside the skill folder." }
+                [void][IO.Directory]::CreateDirectory((Split-Path -Parent $dest))
+                [IO.File]::WriteAllBytes($dest, [byte[]]$f.Bytes)
+            }
         }
-
-        Invoke-WebRequest -Uri $file.DownloadUrl -OutFile $destPath -UseBasicParsing | Out-Null
-        Write-Host "  + $($file.RelativePath)" -ForegroundColor DarkGray
+        foreach ($t in $toInstall) {
+            if ($t.HadOld) {
+                Rename-Item -LiteralPath $t.Final -NewName (Split-Path -Leaf $t.Old)
+                $t.State = 'moved-old'
+            }
+            Rename-Item -LiteralPath $t.New -NewName $t.Leaf
+            $t.State = 'swapped'
+        }
     }
-}
+    catch {
+        Write-Failure "Install failed: $($_.Exception.Message)"
+        if (Undo-Install -Targets $toInstall -CreatedDirs $createdDirs) {
+            Write-Failure 'Every install folder was put back as it was.'
+        }
+        else {
+            Write-Failure 'Some folders could not be restored. Check the folders listed above.'
+        }
+        exit 1
+    }
 
-Write-Host ""
-Write-Host "Done. Skill '$SkillName' deployed." -ForegroundColor Green
-if ($globalInstall) {
-    Write-Host "Skill is now available to agents that load from your home directory." -ForegroundColor Yellow
+    # 8. Remove the previous copies. A copy left behind could load as a
+    #    second skill, so failing to remove one is an error.
+    $leftovers = @()
+    foreach ($t in $toInstall) {
+        if ($t.HadOld) {
+            try { Remove-Item -LiteralPath $t.Old -Recurse -Force }
+            catch { $leftovers += $t.Old }
+        }
+    }
+
+    Write-Host ''
+    Write-Host "Installed '$SkillName' from $source at $commit."
+    foreach ($t in $targets) {
+        if ($t.Unchanged) { Write-Host "  Unchanged: $($t.Final)"; continue }
+        $verb = if ($t.HadOld) { 'Replaced: ' } else { 'Created:  ' }
+        Write-Host "  $verb $($t.Final) ($($t.Added.Count) added, $($t.Changed.Count) changed, $($t.Removed.Count) removed)"
+        foreach ($r in $t.Removed) { Write-Host "    removed $r" }
+    }
+    if ($leftovers.Count -gt 0) {
+        foreach ($l in $leftovers) { Write-Failure "Could not remove the previous copy at $l. Delete it by hand." }
+        exit 1
+    }
+    if ($repoInstall) {
+        Write-Host 'Review and commit the changes in the target repository.'
+    }
+    exit 0
 }
-else {
-    Write-Host "Commit the new files in the target repo to make the skill available to agents." -ForegroundColor Yellow
+catch {
+    Write-Failure $_.Exception.Message
+    Write-Failure 'Nothing was changed.'
+    exit 1
 }

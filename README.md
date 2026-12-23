@@ -54,11 +54,25 @@ Forwarded through to `agents/skills/Deploy-Skill.ps1`:
 
 | Flag | Purpose |
 |------|---------|
-| `-TargetRepoPath <path>` | Install into a specific repo instead of globally |
+| `-TargetRepoPath <path>` | Install into a specific repo instead of per user. A blank value is an error; leave the flag out for a per-user install |
 | `-Agent copilot\|claude\|neutral\|all` | Scope to one agent convention (default: `all`) |
 | `-SourceOwner <owner>` | Override source GitHub owner (default: `jamesconsultingllc`) |
 | `-SourceRepo <repo>` | Override source repo (default: `gh-misc-tools`) |
 | `-Ref <branch\|tag\|sha>` | Pin to a specific git ref (default: `main`) |
+
+### How an install works
+
+1. `-Ref` is resolved to one commit. Every file comes from that commit.
+2. The skill's file list is read in one call. Any unsafe path, link or
+   submodule stops the install.
+3. Every file is downloaded and checked against its size and git hash.
+4. The complete skill is written next to each install folder, then swapped
+   in. Files that were removed upstream are removed. If any step fails,
+   every folder is put back as it was.
+
+Exit codes: `0` installed or already up to date, `1` failed (nothing
+changed), `2` invalid arguments. `deploy-all` stops at the first skill that
+fails.
 
 ## Available Skills
 

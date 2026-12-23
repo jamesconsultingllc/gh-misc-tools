@@ -27,13 +27,16 @@ USAGE
 SUBCOMMANDS
   deploy-skill <SkillName> [-TargetRepoPath <path>] [-Agent copilot|claude|neutral|all]
                            [-SourceOwner <owner>] [-SourceRepo <repo>] [-Ref <ref>]
-      Install one agent skill. Defaults to a global per-user install
-      (~/.copilot/skills, ~/.claude/skills, ~/.agents/skills) when
-      -TargetRepoPath is omitted.
+      Install one agent skill, with every file from one commit. Leave out
+      -TargetRepoPath for a per-user install (~/.copilot/skills,
+      ~/.claude/skills, ~/.agents/skills). A blank -TargetRepoPath is an
+      error. Exit codes: 0 installed or up to date, 1 failed (nothing
+      changed), 2 invalid arguments.
 
   deploy-all [args...]
       Run deploy-skill for every skill under agents/skills/. All extra
-      arguments forward to each invocation (e.g. -Agent copilot).
+      arguments forward to each invocation (e.g. -Agent copilot). Stops at
+      the first skill that fails and exits with its code.
 
   list
       List available skill names.

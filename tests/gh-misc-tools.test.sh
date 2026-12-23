@@ -107,6 +107,7 @@ check "deploy-all forwards extra arguments" eval '[[ $(grep -c -xF "[copilot]" "
 second="$(expected_skills | sed -n 2p)"
 FAKE_PWSH_FAIL_ON="$second" run deploy-all
 check "deploy-all exits nonzero when one skill fails" eval '[[ $CODE -ne 0 ]]'
+check "deploy-all stops at the first failure with its exit code" eval '[[ $CODE -eq 7 ]] && [[ $(log_calls) -eq 2 ]]'
 
 echo
 echo "$PASS passed, $FAIL failed"
