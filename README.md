@@ -71,6 +71,27 @@ See [`agents/skills/`](agents/skills/) for SKILL.md sources and
 [`agents/templates/README.md`](agents/templates/README.md) for the template
 repo workflow that ties everything together.
 
+## Tests
+
+This repo is a CLI, so its Definition of Done needs integration and
+end-to-end tests (see the shared `AGENTS.md`). CI runs the suites below on
+every pull request ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)).
+They replace `gh`, `pwsh` and the network with stubs:
+
+```bash
+# PowerShell scripts (Pester 6)
+pwsh -NoProfile -Command "Invoke-Pester -Path tests -Output Detailed"
+
+# The gh misc-tools dispatcher, with pwsh replaced by a stub (needs Bash)
+bash tests/gh-misc-tools.test.sh
+```
+
+These are integration tests. An end-to-end run (install the extension, then
+deploy a skill from GitHub into a scratch folder) is not automated yet; run
+it by hand and record the result until it is. Work is Done only when the
+needed suites pass on the final commit. A skipped, cancelled or missing run
+is not a pass.
+
 ## License
 
 MIT

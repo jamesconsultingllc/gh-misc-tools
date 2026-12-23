@@ -67,7 +67,7 @@ These apply to every project below; layer-specific files refine but do not contr
 ## Running Everything
 
 ```bash
-# Full sweep (unit + architecture + integration); excludes e2e
+# Unit + architecture + integration. This does NOT run e2e.
 dotnet test
 
 # E2E (separate runtime)
@@ -75,4 +75,8 @@ cd tests/e2e && npm test
 ```
 
 CI runs unit + architecture + integration on every PR; e2e runs against the deployed dev
-environment after merge to `develop` and as a release gate to `main`.
+environment after merge to the integration branch and as a release gate to the stable branch.
+
+A passing `dotnet test` alone is not Done for anything a user can see or use. Under the root
+§Definition of Done, a story with a user flow is Done only when the e2e run on the merged commit
+passes. Until then it is pending. Record the e2e command, the commit SHA and the result.

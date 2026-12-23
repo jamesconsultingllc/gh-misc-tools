@@ -54,9 +54,11 @@ Full workflow lives in the [`iterate-pr-review`](https://github.com/jamesconsult
 
 ## Vertical Slice Implementation
 
-**Implement features as vertical slices — UI to datastore — not horizontal layers.**
+**Implement features as vertical slices — from the outermost interface to the datastore — not horizontal layers.**
 
-When building a feature, complete the full stack for that feature before starting the next:
+When building a feature, complete the full stack for that feature before starting the next. The
+outermost interface depends on the project: a UI for an app, an endpoint for an API, a command for
+a CLI, or the public API of a library. A slice covers only the layers the project has:
 
 ```
 UI Component → API Client / Hook → API Endpoint → Service Layer → Data Access → Database Schema
@@ -65,8 +67,8 @@ UI Component → API Client / Hook → API Endpoint → Service Layer → Data A
 ### Rules
 
 1. **One feature at a time** — Finish the entire vertical before moving on
-2. **Start from the outside in** — Define the user-facing contract (UI/API shape) first, then work inward
-3. **Tests at every layer** — Each slice includes tests for UI, API, service, and data access
+2. **Start from the outside in** — Define the user-facing contract (UI, API, CLI or library API shape) first, then work inward
+3. **Tests at every layer** — Each slice includes tests for every layer it touches
 4. **Commit per slice** — Each vertical slice should be a single, deployable commit
 5. **No partial layers** — Never build "all the API endpoints" then "all the UI" — that's horizontal
 
@@ -75,11 +77,11 @@ UI Component → API Client / Hook → API Endpoint → Service Layer → Data A
 ```
 1. Define the user story / acceptance criteria
 2. Write BDD feature file (.feature) for the slice
-3. Build UI component (with mock data / stub API)
-4. Build API endpoint + service layer
-5. Build data access + schema migration
+3. Build the outermost interface (UI, endpoint, command or public API) against stubs
+4. Build the service layer
+5. Build data access + schema migration, if the project has them
 6. Wire everything together
-7. Run full vertical test suite (unit + integration + E2E)
+7. Run the suites the Definition of Done requires for this project type
 8. Commit
 ```
 
@@ -116,7 +118,7 @@ Every project should have a `session.md` (or `docs/session.md`) tracking:
 
 ### When Finishing a Task
 
-1. **Update `session.md`** — Mark task complete with commit hash
+1. **Update `session.md`** — Mark the task Done only when the [Definition of Done](#definition-of-done) is met. Record the commit hash and the test evidence. If a needed suite has not passed yet (for example, E2E that runs after merge), mark the task pending, not Done
 2. **Prompt for next work** — Always end with a clear prompt:
    > *Task 474 is complete. The next task is **Task 475 - [title]**. Ready to proceed?*
 3. **Never silently finish** — The user should always know what comes next
@@ -142,10 +144,47 @@ Write failing test → Write minimum code to pass → Refactor
 
 - **90% minimum** code coverage for all new code
 - Unit tests for ALL business logic
-- Integration tests for ALL API endpoints
+- Integration tests for ALL API endpoints, commands and service boundaries
 - Security tests for EVERY endpoint
 - Accessibility tests for EVERY UI component
-- E2E tests for critical user flows (at least the happy path per vertical slice)
+- E2E tests for every user flow (at least the happy path per vertical slice)
+- Which suites are required depends on the project type: see [Definition of Done](#definition-of-done)
+
+---
+
+## Definition of Done
+
+Work is **Done** only when every test suite its project type needs ran on the final code and
+passed. The final code is the exact commit that is merged or released. If the code changes after
+a run, run the suites again.
+
+| Project type | Integration tests | End-to-end (E2E) tests |
+|---|---|---|
+| Application or service with a user interface | Required | Required |
+| Service or API without a user interface | Required | Required for each user flow it serves (a sequence of calls a client makes to finish a task) |
+| Command-line tool (CLI) | Required | Required: run the real commands the way a user does |
+| Library | Not required | Not required |
+| Library that ships an API or a CLI | Required for that API or CLI | Required where that API or CLI has a user flow |
+
+Unit tests are always required (see [Development Methodology](#development-methodology-bddtdd-first)).
+
+### Evidence
+
+For each required suite, record in the pull request or the work item:
+
+- the exact command that ran it,
+- the commit SHA it ran on, and
+- the result (passed, failed and skipped counts, or a link to the CI run).
+
+### What is not a pass
+
+- A skipped, cancelled, failed or missing run.
+- A run on an older commit than the final code.
+- A suite that exists but was excluded (for example, `dotnet test` when E2E runs separately).
+
+If a required suite cannot run yet (for example, E2E needs a deployed environment that exists only
+after merge), the work stays **pending**. It becomes Done when that run passes on the merged
+commit. Say so plainly; do not report it as Done.
 
 ---
 
@@ -400,7 +439,7 @@ review is the gate depends on whether the repository is public or private.
 
 **Public repositories**
 
-1. Build and run the needed test suites locally.
+1. Build and run the needed test suites locally (see [Definition of Done](#definition-of-done)).
 2. Push the branch and open the pull request.
 3. Request the hosted Copilot review, and request it again after **every** push.
 4. Run [The Loop](#the-loop) until a completed review of the exact head is clean.
@@ -471,6 +510,7 @@ A review counts only if it is completed (not pending or dismissed) and its revie
 - [ ] Every review thread resolved (all pages checked)
 - [ ] Required human reviewer approvals obtained
 - [ ] All required CI checks (build, tests, analyzers, arch tests) passed on the head commit; skipped, cancelled or missing checks are not passes
+- [ ] [Definition of Done](#definition-of-done) evidence recorded: every suite the project type needs passed on the head commit, or the work is marked pending with the reason
 - [ ] No merge conflicts with the base branch
 - [ ] The owner approved any change that needs a visual check
 
