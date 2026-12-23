@@ -378,7 +378,8 @@ Follow repo commit conventions:
 - Commit as the configured Git user. Never add a `Co-authored-by:` trailer.
 - Stage only the files you changed for this round and checked in Step 5.
   Never use `git add -A` or `git add .`: they pick up unrelated, generated
-  or secret files.
+  or secret files. The block below commits only the files you list, even
+  if something else is already staged.
 - Reference the review batch when relevant, e.g.
   `fix(testimonials): address Copilot round 2 (a11y, alt text)`.
 
@@ -429,13 +430,13 @@ push_fix() {
     echo "BLOCKED: no remote points at $head_repo. Add one (git remote add <name> https://github.com/$head_repo.git), then run this block again. This run did not commit or push."; return 1
   fi
   if [ "$(git rev-parse HEAD)" = "$pr_head" ]; then
-    { git status --short &&               # confirm exactly which files changed
+    { git status --short &&               # shows every changed file
       git add -- "${files[@]}" &&
-      git diff --cached --stat &&         # confirm what will be committed
-      git commit -m "fix(<scope>): address Copilot round <N> (<short summary>)"; } ||
+      git diff --cached --stat -- "${files[@]}" &&   # shows what will be committed
+      git commit -m "fix(<scope>): address Copilot round <N> (<short summary>)" -- "${files[@]}"; } ||
       { echo "BLOCKED: the commit failed. Nothing was pushed."; return 1; }
   elif [ "$(git rev-parse -q --verify HEAD^)" != "$pr_head" ] || [ -n "$(git status --porcelain -- "${files[@]}")" ]; then
-    echo "BLOCKED: HEAD must be the head of PR $PR ($pr_head), or one commit on top of it with nothing left uncommitted in your files. To add later changes to that commit: git add -- \"\${files[@]}\" && git commit --amend --no-edit"; return 1
+    echo "BLOCKED: HEAD must be the head of PR $PR ($pr_head), or one commit on top of it with nothing left uncommitted in your files. To add later changes to that commit: git add -- \"\${files[@]}\" && git commit --amend --no-edit -- \"\${files[@]}\""; return 1
   fi
   git push "$target" "HEAD:refs/heads/$head_branch" ||
     { echo "BLOCKED: the push failed. The commit is only local. Fix the cause, then run this block again. If the fix changed files, add them to the commit first."; return 1; }
