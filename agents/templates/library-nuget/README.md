@@ -204,18 +204,26 @@ Also adjust the `dotnet-version:` lists (three places — once per job) to match
 
 Azure Trusted Signing rotates the leaf certificate every ~3 days. When it rotates, nuget.org will refuse to validate the next publish until you register the new leaf's SHA-256 fingerprint on your nuget.org account.
 
-Each successful publish run uploads:
+Each publish job uploads these artifacts:
 
-| Artifact name | Contents | Retention |
-|---------------|----------|-----------|
-| `published-<version>` | Signed `.nupkg` | 90 days |
-| `signing-cert-<version>` | Leaf `.cer` (DER) | 90 days |
+| Artifact name | Contents | When it is uploaded | Retention |
+|---------------|----------|---------------------|-----------|
+| `signing-cert-<version>` | Leaf `.cer` (DER) | After signing, **before** the push. The job fails if the file is missing. | 90 days |
+| `published-<version>` | Signed `.nupkg` | After a successful push | 90 days |
 
-The cert is also attached to the GitHub Release on stable publishes, and the job summary prints subject / issuer / SHA-256 / validity. If validation fails:
+Before the push, the job also runs `dotnet nuget verify --all` on every package. A package that fails this check is never pushed.
 
-1. Download `signing-cert-<version>` from the run artifacts.
-2. Go to <https://www.nuget.org/account/Certificates> → upload the `.cer`.
-3. Trigger revalidation of the package on nuget.org.
+The cert is also attached to the GitHub Release on stable publishes, and the job summary prints subject / issuer / SHA-256 / validity.
+
+There are two different failures. Check which one you have.
+
+**1. The push step fails (nuget.org rejects the upload).** The job turns red at **Push to nuget.org**. nuget.org checks at upload time that the package is signed with a certificate registered to an owner, so an unregistered certificate fails here. Nothing was published for that package. The job summary explains the next steps:
+
+1. Download `signing-cert-<version>` from this run's artifacts. It was uploaded before the push, so it is there even though the job failed.
+2. Go to <https://www.nuget.org/account/Certificates> and register the `.cer` file.
+3. Re-run the failed job. `--skip-duplicate` skips any package that nuget.org already accepted. The re-run signs again; if it uses a newer certificate, register that run's `signing-cert` artifact too.
+
+**2. The push succeeds, then nuget.org validation fails later.** The workflow is green. nuget.org validates and indexes packages after upload, which usually takes under 15 minutes. Check the package status under **Manage packages** on nuget.org. If validation fails, follow the error shown there. If the package is not published within an hour, use **Contact support** on the package page. The run's `signing-cert` artifact is available here too.
 
 No more unzipping `.nupkg`s and parsing `.signature.p7s` by hand.
 
@@ -243,7 +251,9 @@ No more unzipping `.nupkg`s and parsing `.signature.p7s` by hand.
 | `no matching policy` on push | Workflow filename mismatch | Filename on nuget.org must be exactly `ci.yml` |
 | `azure/login` fails | Federated credential subject doesn't match | Subject must be `repo:OWNER/REPO:environment:release` (case-sensitive) |
 | `sign` step fails with `Forbidden` | MI missing role on the Trusted Signing certificate profile | Assign `Artifact Signing Certificate Profile Signer` scoped to the certificate profile (older subscriptions may still expose the legacy alias `Trusted Signing Certificate Profile Signer`) |
-| nuget.org validation fails with "certificate not registered" | Trusted Signing leaf rotated | Download `signing-cert-<version>` artifact and register at <https://www.nuget.org/account/Certificates>; revalidate the package |
+| **Push to nuget.org** fails: package signed with a certificate that is not registered | Trusted Signing leaf rotated | Download this run's `signing-cert-<version>` artifact (uploaded before the push), register it at <https://www.nuget.org/account/Certificates>, then re-run the failed job |
+| Push succeeded, but nuget.org later shows the package as failed validation | Problem found during nuget.org's validation after upload | Follow the error under **Manage packages** on nuget.org; use **Contact support** on the package page if it is unclear |
+| **Verify package signatures** fails | Package unsigned, or signature or timestamp invalid | Check the **Sign nupkg(s)** step output; nothing was pushed |
 | Push fails with `409 Conflict` | Re-running same version | `--skip-duplicate` is already set; bump `version.json` and retag |
 | Policy stuck "temporarily active" | Private repo, no successful publish yet | Publish within 7 days of policy creation |
 | `Node.js 20 actions are deprecated` warning | Old runner default | Already mitigated via `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24` env var; will become redundant once all referenced actions are Node24-native |
