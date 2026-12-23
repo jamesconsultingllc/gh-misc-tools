@@ -192,6 +192,9 @@ How it merges:
 - It stops for a repo, without writing, when a heading repeats, when a
   heading matches a shared heading except for letter case, or when a code
   block is never closed.
+- It stops before contacting GitHub when `_shared/AGENTS.md` is missing,
+  empty or only whitespace, repeats a heading, or has a code block that is
+  never closed.
 - Content is compared exactly. A change in letter case only is a change.
   Line-ending differences (CRLF or LF) are not.
 - A file that GitHub confirms is missing (the repo is readable, the file
