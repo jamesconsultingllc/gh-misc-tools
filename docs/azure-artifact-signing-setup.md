@@ -284,7 +284,7 @@ jobs:
           timestamp-digest: SHA256
 ```
 
-The "secrets" here are just identifiers (not credentials) — auth is OIDC. On the same Entra app,
+The `vars` values here are identifiers, not credentials: sign-in uses OIDC. On the same Entra app,
 federate the environment subject `repo:OWNER/REPO:environment:release`, and protect that environment
 with deployment branch and tag rules. Do not federate a branch subject (`repo:OWNER/REPO:ref:...`):
 any workflow that runs on that branch could then sign.
