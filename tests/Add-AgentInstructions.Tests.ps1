@@ -330,5 +330,60 @@ Describe 'Add-AgentInstructions.ps1' {
             Test-Path -LiteralPath (Join-Path $target 'AGENTS.md') | Should -BeFalse
             [IO.FileInfo]::new($global:LinkPath).LinkTarget | Should -Not -BeNullOrEmpty
         }
+
+        It 'writes nothing when the repository folder <Change> while it waits' -ForEach @(
+            @{ Change = 'becomes a link'; Link = $true }
+            @{ Change = 'is gone'; Link = $false }
+        ) {
+            $global:Root = $target
+            $global:Moved = Join-Path $TestDrive ('moved-' + [guid]::NewGuid().ToString('N'))
+            $global:MakeLink = $Link
+            Mock Write-Host { Microsoft.PowerShell.Utility\Write-Host @PesterBoundParameters }
+            Mock Write-Host {
+                [IO.Directory]::Move($global:Root, $global:Moved)
+                if ($global:MakeLink) { New-FolderLink -Path $global:Root -Target $global:Outside }
+                Microsoft.PowerShell.Utility\Write-Host @PesterBoundParameters
+            } -ParameterFilter { "$Object" -match '^\s*create\s+\.github/copilot-instructions\.md$' }
+            $r = Invoke-Installer @{ TargetRepo = $target; Template = 'client' }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match ('The target repository folder ' + [regex]::Escape($target) + ' is gone or is now a link')
+            $r.Error | Should -Match 'Nothing was written'
+            Get-ChildItem -LiteralPath $global:Outside -Force | Should -BeNullOrEmpty
+            Get-ChildItem -LiteralPath $global:Moved -Force | Should -BeNullOrEmpty
+            Test-Path -LiteralPath $target | Should -Be $Link
+        }
+
+        It 'does not roll back through a repository folder that became a link, and says so' {
+            $global:Root = $target
+            $global:Moved = Join-Path $TestDrive ('moved-' + [guid]::NewGuid().ToString('N'))
+            [IO.File]::WriteAllText((Join-Path $global:Outside 'AGENTS.md'), "Not ours`n")
+            Mock Set-Content {
+                [IO.Directory]::Move($global:Root, $global:Moved)
+                New-FolderLink -Path $global:Root -Target $global:Outside
+                throw 'simulated write failure'
+            } -ParameterFilter { $LiteralPath -like '*CLAUDE.md.tmp-*' }
+            $r = Invoke-Installer @{ TargetRepo = $target; Template = 'client' }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match ('Could not undo AGENTS\.md: The target repository folder ' + [regex]::Escape($target) + ' is gone or is now a link')
+            $r.Error | Should -Match 'could not be rolled back'
+            $r.Error | Should -Not -Match 'All changes were rolled back'
+            [IO.File]::ReadAllText((Join-Path $global:Outside 'AGENTS.md')) | Should -BeExactly "Not ours`n"
+            @(Get-ChildItem -LiteralPath $global:Outside -Force).Name | Should -Be @('AGENTS.md')
+            Test-Path -LiteralPath (Join-Path $global:Moved 'AGENTS.md') | Should -BeTrue
+        }
+
+        It 'installs into the real folder when started from a linked repository folder' {
+            $link = Join-Path $TestDrive ('link-' + [guid]::NewGuid().ToString('N'))
+            New-FolderLink -Path $link -Target $target
+            $r = Invoke-Installer @{ TargetRepo = $link; Template = 'client' }
+
+            $r.ExitCode | Should -Be 0
+            $r.Output | Should -Match ('Target: ' + [regex]::Escape($target))
+            foreach ($path in $script:DefaultFiles.Keys) {
+                [IO.File]::ReadAllText((Join-Path $target $path)) | Should -BeExactly $script:DefaultFiles[$path]
+            }
+        }
     }
 }

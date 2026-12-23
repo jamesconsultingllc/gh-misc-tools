@@ -25,7 +25,9 @@
 
     The script refuses to write through links. It checks every destination
     and its folders when it plans, again after confirmation, and again right
-    before each change and each rollback step.
+    before each change and each rollback step. You may start in a linked
+    repository folder: the script resolves it to the real folder once, then
+    stops if that folder is gone or has become a link.
 
     Use -WhatIf to see the plan without writing.
 
@@ -181,16 +183,48 @@ function Test-IsLink {
     return ([int]$attributes -ne -1) -and [bool]($attributes -band [IO.FileAttributes]::ReparsePoint)
 }
 
-# Throws unless every folder between Root and FullPath is a real folder (not
-# a link or a file) and FullPath, if it exists, is a real file (or a real
-# folder with -Folder). The script runs this when it plans, again after
-# confirmation, and right before each change and each rollback step, because
-# a folder can be swapped for a link while the script waits.
+# Returns Path with every symbolic link or junction in it, its parent
+# folders included, replaced by the link's target.
+function Resolve-RealPath {
+    param([string]$Path)
+    $sep = [IO.Path]::DirectorySeparatorChar
+    $current = [IO.Path]::GetFullPath($Path)
+    for ($hops = 0; $hops -le 40; $hops++) {
+        $prefix = [IO.Path]::GetPathRoot($current)
+        $parts = $current.Substring($prefix.Length).Split($sep, [StringSplitOptions]::RemoveEmptyEntries)
+        $next = $null
+        for ($i = 0; $i -lt $parts.Count; $i++) {
+            $prefix = [IO.Path]::Combine($prefix, $parts[$i])
+            $info = [IO.DirectoryInfo]::new($prefix)
+            if ([int]$info.Attributes -eq -1) { break }
+            $target = $info.ResolveLinkTarget($false)
+            if ($null -ne $target) {
+                $rest = @($target.FullName) + @($parts | Select-Object -Skip ($i + 1))
+                $next = [IO.Path]::GetFullPath([IO.Path]::Combine([string[]]$rest))
+                break
+            }
+        }
+        if ($null -eq $next) { return $current }
+        $current = $next
+    }
+    throw "$Path leads through too many links."
+}
+
+# Throws unless Root is still a real folder reached without links, every
+# folder between Root and FullPath is a real folder (not a link or a file),
+# and FullPath, if it exists, is a real file (or a real folder with
+# -Folder). The script runs this when it plans, again after confirmation,
+# and right before each change and each rollback step, because a folder,
+# the repository folder included, can be swapped for a link while the
+# script waits.
 function Assert-SafePath {
     param([string]$Root, [string]$FullPath, [switch]$Folder)
     $sep = [IO.Path]::DirectorySeparatorChar
     $rootPrefix = if ($Root.EndsWith($sep)) { $Root } else { "$Root$sep" }
     $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+    if (-not [IO.Directory]::Exists($Root) -or -not $Root.Equals((Resolve-RealPath $Root), $comparison)) {
+        throw "The target repository folder $Root is gone or is now a link."
+    }
     if (-not $FullPath.StartsWith($rootPrefix, $comparison)) {
         throw "$FullPath is outside the target repository."
     }
@@ -332,7 +366,9 @@ try {
         Write-Failure "Target repository folder not found: $TargetRepo"
         exit 1
     }
-    $root = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $TargetRepo).ProviderPath)
+    # Resolve links once, so a user may start in a linked folder. Every later
+    # check refuses if this real folder is gone or has become a link.
+    $root = Resolve-RealPath (Resolve-Path -LiteralPath $TargetRepo).ProviderPath
     $sourceRepo = "$Owner/template-$($Template.ToLowerInvariant())"
 
     # 1. Resolve one commit so all four files come from the same revision.
