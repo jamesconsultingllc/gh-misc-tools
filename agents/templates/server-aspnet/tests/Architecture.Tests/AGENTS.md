@@ -32,7 +32,7 @@ Examples to enforce in an ASP.NET Core API:
 
 ---
 
-## Required Packages (already wired)
+## Required Packages (example `Architecture.Tests.csproj`; this staging folder has no project yet)
 
 | Package | Purpose |
 |---------|---------|

@@ -23,7 +23,7 @@ host) — *not* a `WebApplicationFactory<Program>`. That's `IntegrationTests`' j
 
 ---
 
-## Required Packages (already wired in `package.json`)
+## Required Packages (example `package.json`; this staging folder has no project yet)
 
 | Package | Purpose |
 |---------|---------|

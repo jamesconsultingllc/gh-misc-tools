@@ -6,7 +6,8 @@
 > [`src/AGENTS.md`](../../src/AGENTS.md), and the test umbrella at
 > [`tests/AGENTS.md`](../AGENTS.md) apply.
 > **Test Layer:** API Integration BDD (umbrella).
-> **Operational README:** [`README.md`](README.md) (config, LivingDoc, CI artifacts).
+> **Operational README:** add a `README.md` here (config, LivingDoc, CI artifacts) when you
+> create the project. This staging folder does not include one.
 
 ---
 
@@ -21,8 +22,9 @@ test class via `IClassFixture<ApiFactory>`.
 Every endpoint in `src/<api>/Controllers/` (or every Minimal API `Map*` call) MUST have a
 corresponding `@api`-tagged feature.
 
-This is the **OWASP coverage gate** — A01 IDOR, A07 auth failures, A05 input validation,
-A09 access logging — all live as Gherkin scenarios here.
+This is the **OWASP coverage gate** — A01 Broken Access Control (IDOR), A07 Authentication
+Failures, A05 Injection (input validation), A09 Logging & Alerting Failures — all live as
+Gherkin scenarios here (OWASP Top 10:2025 labels).
 
 ---
 
@@ -43,7 +45,7 @@ modules. None of those apply to typical CRUD APIs.
 
 ---
 
-## Required Packages (already wired in `IntegrationTests.csproj`)
+## Required Packages (example `IntegrationTests.csproj`; this staging folder has no project yet)
 
 | Package | Purpose |
 |---------|---------|
@@ -55,8 +57,10 @@ modules. None of those apply to typical CRUD APIs.
 | `System.IdentityModel.Tokens.Jwt` | Local unsigned JWT issuance for the test handler |
 | `Microsoft.AspNetCore.Authentication.JwtBearer` | Test-scheme handler that accepts the unsigned JWTs |
 
-Do **not** add: NetArchTest, Moq, real `Microsoft.Identity.Client`. Mocks belong in
-`Api.Tests`; real Entra ID interaction belongs in `e2e`.
+Do **not** add: NetArchTest, a mocking library (NSubstitute belongs in `Api.Tests`), real
+`Microsoft.Identity.Client`, or Testcontainers. Real Entra ID interaction belongs in `e2e`.
+Optional container tests (see `src/AGENTS.md`) go in a separate project or test category,
+because they need Docker; this suite stays in-process.
 
 ---
 
@@ -182,8 +186,8 @@ dotnet test tests/IntegrationTests --filter "Tag=security"
 dotnet test tests/IntegrationTests --filter "Tag=smoke"
 ```
 
-These tests need **no external host, no Docker, no port**. Just `dotnet test`. CI runs them
-on every PR.
+These tests need **no external host, no Docker, no port**. Just `dotnet test`. Run them in CI
+on every PR (add the job when you create the project; this staging folder ships no CI).
 
 After every run, `LivingDoc.html` lands in
 `tests/IntegrationTests/bin/{Configuration}/net{X.Y}/` — open it in a browser to view results.

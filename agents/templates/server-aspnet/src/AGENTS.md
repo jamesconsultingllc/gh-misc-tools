@@ -2,10 +2,12 @@
 
 > **Backend-specific directives for ASP.NET Core Web APIs.** The shared rules at the [repo root AGENTS.md](../AGENTS.md) also apply.
 >
-> **Primary language: C# (.NET 8+)**
+> **Primary language: C# on a supported .NET release.** Use .NET 10 (LTS) as the baseline; .NET 11 (STS) is also supported. .NET 8 and .NET 9 reached end of support on 10 November 2026. Check the [.NET support policy](https://dotnet.microsoft.com/platform/support/policy/dotnet-core) before you choose a target.
 > **Hosting model: ASP.NET Core (Kestrel, IIS, Linux containers, Azure App Service / Container Apps)**
 >
-> For Azure Functions, use the [`template-server-functions`](https://github.com/jamesconsultingllc/template-server-functions) variant instead.
+> For Azure Functions, use the [`template-server`](https://github.com/jamesconsultingllc/template-server) template instead.
+>
+> **Staging note:** this folder holds instruction files only. It has no projects, no CI and no coverage gate yet. Package tables and project names below are examples of what a project made from it should contain.
 
 ---
 
@@ -33,7 +35,7 @@ Install these when scaffolding a new ASP.NET Core backend project.
 | `xUnit` | Unit test framework |
 | `xUnit.runner.visualstudio` | VS Test Explorer integration |
 | `FluentAssertions` | Readable assertion syntax |
-| `NSubstitute` | Mocking framework (locked in — do not mix with Moq) |
+| `NSubstitute` | Mocking framework, the only one for every test project (do not add Moq) |
 | `Bogus` | Realistic test data generation |
 | `Reqnroll` | BDD / Gherkin `.feature` file runner (SpecFlow successor) |
 | `Reqnroll.xUnit` | Reqnroll + xUnit integration |
@@ -47,15 +49,25 @@ Install these when scaffolding a new ASP.NET Core backend project.
 
 ### Integration Testing
 
+The default integration suite runs **in-process** with SQLite in memory. It needs no Docker and
+no network, and CI runs it on every pull request.
+
 | Package | Purpose |
 |---------|---------|
 | `Microsoft.AspNetCore.Mvc.Testing` | `WebApplicationFactory<Program>` for in-process API tests |
-| `Microsoft.EntityFrameworkCore.InMemory` *or* `Microsoft.EntityFrameworkCore.Sqlite` | Lightweight test DB (Sqlite in-memory recommended for relational fidelity) |
-| `Testcontainers` | Spin up real DB/Redis/queue in Docker for higher-fidelity tests |
+| `Microsoft.EntityFrameworkCore.Sqlite` | In-memory SQLite test database (the default) |
+| `WireMock.Net` | Mock external HTTP dependencies |
+
+**Optional container tests.** Add these only when SQLite cannot prove a behavior (for example
+SQL Server-specific SQL or a Cosmos DB query). Keep them in a separate project or test category,
+because they need Docker. They supplement the in-process suite; they never replace it.
+
+| Package | Purpose |
+|---------|---------|
+| `Testcontainers` | Run a real database, cache or queue in Docker |
 | `Testcontainers.MsSql` | SQL Server test container |
 | `Testcontainers.CosmosDb` | Cosmos DB emulator container |
-| `Respawn` | Fast database reset between tests |
-| `WireMock.Net` | Mock external HTTP dependencies |
+| `Respawn` | Fast database reset between container tests |
 
 ### Security
 
@@ -214,9 +226,9 @@ public static class OrdersEndpoints
 
 | What | How | Web host needed? |
 |------|-----|------------------|
-| Business logic + rules | xUnit → `IOrderService` with mocked repo | No |
+| Business logic + rules | xUnit → `IOrderService` with an NSubstitute repo | No |
 | Validation rules | xUnit → `IValidator<T>` directly | No |
-| Data access | xUnit → repository + Sqlite/Testcontainers | No |
+| Data access | xUnit → repository + SQLite in memory (optional container tests: separate category, needs Docker) | No |
 | HTTP wiring / routing / auth / model binding / `ProblemDetails` | Reqnroll → `WebApplicationFactory<Program>` | Yes (in-process) |
 | Architecture invariants | xUnit + NetArchTest | No |
 | Full E2E smoke test | Playwright (Cucumber.js or .NET) against deployed env | Yes (deployed) |
@@ -768,7 +780,7 @@ In addition to the shared OWASP table, always consult these for backend work:
 - [ ] BDD `.feature` files written before implementation (red → green → refactor)
 - [ ] Integration tests run via `WebApplicationFactory<Program>` — no external host required
 - [ ] Architecture tests pass (layer boundaries, `[ApiController]` invariants, `[Authorize]` coverage)
-- [ ] 90%+ test coverage on new code (enforced in CI)
+- [ ] 90%+ test coverage on new code (enforce it in the project's CI; this staging folder ships no CI)
 - [ ] Security headers configured (CSP, X-Content-Type-Options, X-Frame-Options, Strict-Transport-Security)
 - [ ] Rate limiting configured for public endpoints (`AddRateLimiter` with named policies)
 - [ ] MemoryPack for internal serialization, `System.Text.Json` for public APIs
