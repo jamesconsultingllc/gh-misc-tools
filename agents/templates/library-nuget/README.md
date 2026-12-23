@@ -43,7 +43,7 @@ Exceptions, whatever the variables say:
 
 - A pull request whose branch is not in this repository always runs on a GitHub-hosted runner, because it runs untrusted code. That covers forks, and a pull request whose source repository was deleted.
 - `github-release` always runs on a GitHub-hosted runner. It holds the only token that can write releases, and a shared self-hosted runner may have run pull request code in `build-test` first.
-- `build-test` on a self-hosted runner still runs code from every branch and same-repository pull request, including dependency updates. Give that runner no secrets and do not share it with the publish jobs.
+- `build-test` on a self-hosted runner still runs code from every branch and same-repository pull request, including dependency updates. Store no other secrets on that runner: the only one the job gets is `SONAR_TOKEN`, on pushes. Do not share the runner with the publish jobs.
 - `publish-rc` and `publish-stable` get a token that can sign and publish. Point `WINDOWS_RUNNER` at a self-hosted runner only if it is dedicated to trusted release jobs (ephemeral, or running nothing else). Otherwise leave it unset, and say why in a comment next to `runs-on`.
 
 ### Tool versions
