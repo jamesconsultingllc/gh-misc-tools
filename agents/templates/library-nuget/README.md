@@ -292,7 +292,7 @@ There are two different failures. Check which one you have.
 2. Go to <https://www.nuget.org/account/Certificates> and register the `.cer` file.
 3. Re-run the failed job. `--skip-duplicate` skips any package that nuget.org already accepted. The re-run signs again and replaces the `signing-cert` artifact with the certificate it used. If that certificate is newer, register it too.
 
-The job summary of the push lists which packages nuget.org accepted and which it already had. A package it already had was not pushed again: the copy this run signed is not the file nuget.org serves.
+The job summary of the push lists which packages nuget.org accepted and which it already had. A package it already had was not pushed again: the copy this run signed is not the file nuget.org serves. On a stable tag, the GitHub Release is created only when the run pushed every package itself. Otherwise the summary says so; create the release by hand if it is missing.
 
 **2. The push succeeds, then nuget.org validation fails later.** The workflow is green. nuget.org validates and indexes packages after upload, which usually takes under 15 minutes. Check the package status under **Manage packages** on nuget.org. If validation fails, follow the error shown there. If the package is not published within an hour, use **Contact support** on the package page. The run's `signing-cert` artifact is available here too.
 

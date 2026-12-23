@@ -397,6 +397,9 @@ jobs:
         shell: bash
         env:
           NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+          # NuGet's messages follow the UI language. English keeps the
+          # "already exists at feed" check below working on any runner.
+          DOTNET_CLI_UI_LANGUAGE: en
         run: |
           set -euo pipefail
           # `dotnet nuget push` does not expand globs and bash does not
@@ -421,6 +424,7 @@ jobs:
             # feed" when nuget.org already has this version.
             if grep -q 'already exists at feed' "$log"; then skipped+=("${pkg##*/}"); else pushed+=("${pkg##*/}"); fi
           done
+          echo "skipped=${#skipped[@]}" >> "$GITHUB_OUTPUT"
           {
             echo '## nuget.org push'
             echo
@@ -480,6 +484,7 @@ jobs:
 
     outputs:
       version: ${{ steps.version.outputs.version }}
+      skipped: ${{ steps.push.outputs.skipped }}
 
     steps:
       - name: Checkout
@@ -669,6 +674,9 @@ jobs:
         shell: bash
         env:
           NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+          # NuGet's messages follow the UI language. English keeps the
+          # "already exists at feed" check below working on any runner.
+          DOTNET_CLI_UI_LANGUAGE: en
         run: |
           set -euo pipefail
           mapfile -t NUPKGS < <(compgen -G "./artifacts/*.nupkg" || true)
@@ -688,6 +696,7 @@ jobs:
             # feed" when nuget.org already has this version.
             if grep -q 'already exists at feed' "$log"; then skipped+=("${pkg##*/}"); else pushed+=("${pkg##*/}"); fi
           done
+          echo "skipped=${#skipped[@]}" >> "$GITHUB_OUTPUT"
           {
             echo '## nuget.org push'
             echo
@@ -697,6 +706,7 @@ jobs:
             fi
             if [ "${#skipped[@]}" -gt 0 ]; then
               echo "nuget.org already had: ${skipped[*]}. Nothing new was pushed for them. This run signed new copies, which are not the files nuget.org serves."
+              echo 'No GitHub Release is created from this run, because these copies are not the files nuget.org serves. If the release is missing, create it by hand.'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -739,6 +749,9 @@ jobs:
   github-release:
     name: Create GitHub Release
     needs: publish-stable
+    # Only from the run that pushed every package. A skipped package was
+    # signed again in that run, so its files are not the ones nuget.org serves.
+    if: needs.publish-stable.outputs.skipped == '0'
     # GitHub-hosted on purpose, even in a private repository: this job holds
     # the only token that can write releases, and a shared self-hosted runner
     # may have run pull request code in build-test first.
