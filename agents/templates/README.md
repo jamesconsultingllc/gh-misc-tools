@@ -134,8 +134,11 @@ What the script does:
 4. Creates missing files and leaves matching files alone. If a file exists
    and differs, it shows the differences and stops without writing anything
    (exit code 2). Rerun with `-Replace` (alias `-Force`) to replace those
-   files. Each one is first copied to `<name>.bak-<UTC time>`.
-5. If a write fails, it undoes the files it already wrote (exit code 1).
+   files. Each one is first copied to `<name>.bak-<UTC time>`. A missing file
+   that appears before the script writes it is left alone, and the run fails.
+5. If a write fails, it undoes the files it already wrote (exit code 1). If
+   it cannot undo something, such as a temporary file or a folder it created,
+   it names it and does not report a full rollback.
 6. Reports only what it actually created or replaced.
 
 The script does not merge sections and does not copy `tests/` instruction

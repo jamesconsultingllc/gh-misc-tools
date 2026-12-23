@@ -186,19 +186,72 @@ Describe 'Add-AgentInstructions.ps1' {
         It 'rolls back every change when a write fails' {
             Set-TemplateRoute
             Write-TargetFile $target 'src/AGENTS.md' "Old stack rules`n"
-            Mock Move-Item { Microsoft.PowerShell.Management\Move-Item @PesterBoundParameters }
-            Mock Move-Item { throw 'simulated write failure' } -ParameterFilter { $Destination -like '*CLAUDE.md' }
+            Mock Set-Content { Microsoft.PowerShell.Management\Set-Content @PesterBoundParameters }
+            Mock Set-Content { throw 'simulated write failure' } -ParameterFilter { $LiteralPath -like '*CLAUDE.md.tmp-*' }
             $r = Invoke-Installer @{ TargetRepo = $target; Template = 'client'; Replace = $true }
 
             $r.ExitCode | Should -Be 1
-            Should -Invoke Move-Item -Exactly -Times 2 -ParameterFilter { $Destination -like '*AGENTS.md' }
+            # Two writes before the failure, then the restore of src/AGENTS.md.
+            Should -Invoke Set-Content -Exactly -Times 3 -ParameterFilter { $LiteralPath -like '*AGENTS.md.tmp-*' }
             $r.Error | Should -Match 'simulated write failure'
-            $r.Error | Should -Match 'rolled back'
+            $r.Error | Should -Match 'All changes were rolled back'
             [IO.File]::ReadAllText((Join-Path $target 'src/AGENTS.md')) | Should -BeExactly "Old stack rules`n"
             Test-Path -LiteralPath (Join-Path $target 'AGENTS.md') | Should -BeFalse
             Test-Path -LiteralPath (Join-Path $target 'CLAUDE.md') | Should -BeFalse
             Test-Path -LiteralPath (Join-Path $target '.github') | Should -BeFalse
             Get-ChildItem -LiteralPath $target -Recurse -Force -Filter '*.tmp-*' | Should -BeNullOrEmpty
+        }
+
+        It 'removes a partly written temporary file and the folder it created when a write fails' {
+            Set-TemplateRoute
+            Mock Set-Content { Microsoft.PowerShell.Management\Set-Content @PesterBoundParameters }
+            Mock Set-Content {
+                [IO.File]::WriteAllBytes($LiteralPath[0], [byte[]](35, 32))
+                throw 'simulated full disk'
+            } -ParameterFilter { $LiteralPath -like '*copilot-instructions.md.tmp-*' }
+            $r = Invoke-Installer @{ TargetRepo = $target; Template = 'client' }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match 'simulated full disk'
+            $r.Error | Should -Match 'All changes were rolled back'
+            Get-ChildItem -LiteralPath $target -Recurse -Force | Should -BeNullOrEmpty
+        }
+
+        It 'says what it could not undo instead of reporting a full rollback' {
+            Set-TemplateRoute
+            Mock Set-Content { Microsoft.PowerShell.Management\Set-Content @PesterBoundParameters }
+            Mock Set-Content {
+                [IO.File]::WriteAllBytes($LiteralPath[0], [byte[]](35, 32))
+                throw 'simulated full disk'
+            } -ParameterFilter { $LiteralPath -like '*copilot-instructions.md.tmp-*' }
+            Mock Remove-Item { Microsoft.PowerShell.Management\Remove-Item @PesterBoundParameters }
+            Mock Remove-Item { throw 'simulated locked file' } -ParameterFilter { $LiteralPath -like '*.tmp-*' }
+            $r = Invoke-Installer @{ TargetRepo = $target; Template = 'client' }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match 'copilot-instructions\.md\.tmp-[0-9a-f]{32}'
+            $r.Error | Should -Match ([regex]::Escape((Join-Path $target '.github')) + '.*not empty')
+            $r.Error | Should -Match 'could not be rolled back'
+            $r.Error | Should -Not -Match 'All changes were rolled back'
+            Test-Path -LiteralPath (Join-Path $target 'AGENTS.md') | Should -BeFalse
+            Test-Path -LiteralPath (Join-Path $target 'CLAUDE.md') | Should -BeFalse
+        }
+
+        It 'leaves a file alone that appears after the plan was made' {
+            Set-TemplateRoute
+            $global:AppearingFile = Join-Path $target 'CLAUDE.md'
+            Mock Write-Host { Microsoft.PowerShell.Utility\Write-Host @PesterBoundParameters }
+            Mock Write-Host {
+                [IO.File]::WriteAllText($global:AppearingFile, "Written by someone else`n")
+                Microsoft.PowerShell.Utility\Write-Host @PesterBoundParameters
+            } -ParameterFilter { "$Object" -match '^\s*create\s+CLAUDE\.md$' }
+            $r = Invoke-Installer @{ TargetRepo = $target; Template = 'client' }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match 'CLAUDE\.md appeared after the plan was made'
+            $r.Error | Should -Match 'All changes were rolled back'
+            [IO.File]::ReadAllText($global:AppearingFile) | Should -BeExactly "Written by someone else`n"
+            @(Get-ChildItem -LiteralPath $target -Recurse -Force).Name | Should -Be @('CLAUDE.md')
         }
     }
 }
