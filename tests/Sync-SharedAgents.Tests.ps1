@@ -340,15 +340,21 @@ Beta rules.
             $global:GhMockCalls.Key | Should -Not -Contain "POST repos/$script:Org/template-client/pulls"
         }
 
-        It 'fails and opens no pull request when the file read back does not match' {
+        It 'fails, opens no pull request and names the branch to delete when the read-back <Case>' -ForEach @(
+            @{ Case = 'does not match'; Message = 'does not match what was sent'
+                Response = { New-GhResult -Json (New-GhContent -Path 'AGENTS.md' -Text 'tampered') } }
+            @{ Case = 'fails'; Message = 'Cannot read the file back from branch .*HTTP 502'
+                Response = { New-GhError 502 'Bad Gateway' } }
+        ) {
             Set-RepoRoute -RemoteText "# Old`n"
             Set-ApplyRoute
-            Add-GhPatternRoute '^GET .*\?ref=chore/' (New-GhResult -Json (New-GhContent -Path 'AGENTS.md' -Text 'tampered'))
+            Add-GhPatternRoute '^GET .*\?ref=chore/' (& $Response)
             $global:GhMockPatterns.Reverse()
             $r = Invoke-Sync -Parameters @{ Apply = $true }
 
             $r.ExitCode | Should -Be 1
-            $r.Output | Should -Match 'does not match what was sent'
+            $r.Output | Should -Match $Message
+            $r.Output | Should -Match 'Branch chore/sync-shared-agents-[0-9a-f]{12} was created; delete it before you run again'
             $global:GhMockCalls.Key | Should -Not -Contain "POST repos/$script:Org/template-client/pulls"
         }
 

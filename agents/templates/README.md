@@ -174,6 +174,8 @@ The sync never writes to a default branch. Without `-Apply` it only reads
 and shows differences. With `-Apply`, for each repo that needs a change, it
 creates a branch named `chore/sync-shared-agents-<hash>`, commits the new
 `AGENTS.md` there, reads the file back to check it, and opens a pull request.
+If a step after the branch is created fails, the summary names the branch.
+Delete it, or open the pull request by hand, before you run again.
 Review and merge each pull request through that repo's normal gates.
 
 How it merges:

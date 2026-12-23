@@ -455,13 +455,16 @@ function Sync-Repository {
         return $result
     }
 
+    $leftBranch = "Branch $branch was created; delete it before you run again."
     $check = Invoke-GhApi -Method GET -ApiPath "repos/$repo/contents/$($TargetPath)?ref=$branch"
-    $written = $null
-    if ($check.Ok) {
-        try { $written = ConvertFrom-GhContent -Data $check.Data -Where "$TargetPath on $branch" } catch { $written = $null }
+    if (-not $check.Ok) {
+        $result.Detail = "Cannot read the file back from branch ${branch}: $($check.Error). No pull request was opened. $leftBranch"
+        return $result
     }
+    $written = $null
+    try { $written = ConvertFrom-GhContent -Data $check.Data -Where "$TargetPath on $branch" } catch { $written = $null }
     if ($null -eq $written -or -not [string]::Equals($written, $proposed, [StringComparison]::Ordinal)) {
-        $result.Detail = "The file on branch $branch does not match what was sent. No pull request was opened."
+        $result.Detail = "The file on branch $branch does not match what was sent. No pull request was opened. $leftBranch"
         return $result
     }
 
