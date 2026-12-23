@@ -293,19 +293,18 @@ dependency order, beginning with the highest-priority unblocked todo).
 
 ## Worked example: 7-pass convergence
 
-Reference run: the design for one release of a privacy-focused desktop app
-(a people tokenizer, folder watch, a desktop diff viewer and support
-logging).
+An illustrative run on the design for one product release. Component names
+are left out; each row says what kind of change the pass forced.
 
 | Pass | Findings | Highest severity | Net change to locked block |
 | ---- | -------- | ---------------- | -------------------------- |
-| 1    | 12       | HIGH ×3          | First version of locked block created |
-| 2    | 12       | HIGH ×1          | SpanCollector hoisted to architecture bullet |
-| 3    | 9        | HIGH ×2          | Two-phase logger + log_salt added |
-| 4    | 6        | HIGH ×1          | Desktop crash fail-closed added |
-| 5    | 2        | HIGH ×2          | Manifest invocation sanitised; rule digests → HMAC |
-| 6    | 2        | HIGH ×1          | log_salt declared a secret; CLI literals fail-closed |
-| 7    | 2        | MEDIUM ×2 (no HIGH) | `path_hmac` not `path_sha256`; DEBUG excluded by default |
+| 1    | 12       | HIGH ×3          | First version of the locked block created |
+| 2    | 12       | HIGH ×1          | A shared component moved into the architecture rules |
+| 3    | 9        | HIGH ×2          | Logging design changed; a secret added |
+| 4    | 6        | HIGH ×1          | Crash handling made fail-closed |
+| 5    | 2        | HIGH ×2          | Input handling sanitized; stored hashes keyed |
+| 6    | 2        | HIGH ×1          | Secret handling and unknown input made fail-closed |
+| 7    | 2        | MEDIUM ×2 (no HIGH) | A hash name and a logging default corrected |
 
 Pass 7 returned `READY-TO-IMPLEMENT` with two MEDIUMs. That run folded them
 in without an eighth pass, as the skill then allowed. Under the current
@@ -318,10 +317,10 @@ Notable patterns visible in the worked example:
   the convergence signal).
 - HIGH findings landed in pass 5 and pass 6 — proof that "no HIGHs"
   cannot be assumed even after 4 passes. Run the loop to completion.
-- Reviewer caught two distinct privacy holes (rule-digest dictionary
-  attack; `log_salt` becoming a secret once it was used as an HMAC key)
-  that the author had not noticed across four prior passes. This is
-  the value the skill exists to deliver.
+- The reviewer caught two security holes (a guessable stored hash, and a
+  value that became a secret once it was used as a key) that the author
+  had not noticed across four earlier passes. This is the value the
+  skill exists to deliver.
 
 ## See also
 

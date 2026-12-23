@@ -713,6 +713,9 @@ These rules apply when AI agents write, review or coordinate work in the repo.
 - **Isolate writers.** Every writer, person or agent, works on its own branch in its own worktree.
 - **Choose models on purpose.** Pick the model and reasoning level each task needs, and say which
   you chose and why. Do not rely on a tool's default.
+- **Check capacity first.** Before you hand out work, check each assistant's remaining usage
+  limits. Spread the work so no run stops at a limit, and keep large runs (full test suites, big
+  reviews) for when there is room.
 - **Grant least privilege.** See [Least Privilege](#least-privilege). Read-only for analysis; write
   access only to the agent's own worktree.
 - **Use code intelligence.** Where an IDE index or language server is available, use it to find
