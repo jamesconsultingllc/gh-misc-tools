@@ -172,10 +172,17 @@ Review and merge each pull request through that repo's normal gates.
 
 How it merges:
 
-- Text before the first `##` heading, and every shared `##` section, come
-  from `_shared/AGENTS.md`.
+- Text before the first `##` heading, and every shared `##` section, are
+  replaced with the text from `_shared/AGENTS.md`. This happens only when
+  the target's text matches the current or a past committed version of the
+  shared file.
+- Any other text there is a local edit. The script stops for that repo,
+  shows the edit and writes nothing. Move repo-only text into its own `##`
+  section in that repo, or add it to the shared file, then run again.
 - `##` sections that exist only in the target repo are kept, after the
   shared section they followed.
+- A section that the shared file used to have, and that still matches a past
+  version, is removed.
 - It stops for a repo, without writing, when a heading repeats, when a
   heading matches a shared heading except for letter case, or when a code
   block is never closed.
@@ -183,6 +190,10 @@ How it merges:
   Line-ending differences (CRLF or LF) are not.
 - A file that GitHub confirms is missing (the repo is readable, the file
   returns 404) is proposed as new. Any other read error is a failure.
+
+Past versions come from the git history of `_shared/AGENTS.md`, so run the
+script from a full clone. Without history, any shared text that differs
+from the current copy counts as a local edit.
 
 The script exits with code 1 if any repo fails or stops, and with code 2 if
 `-Apply` and `-DryRun` are used together. `-DryRun` still works, but it is

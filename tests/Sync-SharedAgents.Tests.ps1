@@ -60,6 +60,20 @@ Beta rules.
     }
 
     function Get-WriteCall { @($global:GhMockCalls | Where-Object Method -in 'POST', 'PUT') }
+
+    # Commits each version of the shared file in order, then the current one,
+    # so the script can tell outdated shared text from local edits.
+    function Set-SharedHistory {
+        param([string[]]$Versions)
+        $file = Join-Path $script:Root '_shared' 'AGENTS.md'
+        git -C $script:Root -c init.defaultBranch=main init -q
+        foreach ($text in @($Versions) + $script:Shared) {
+            [IO.File]::WriteAllText($file, $text)
+            git -C $script:Root -c core.autocrlf=false add -- '_shared/AGENTS.md'
+            git -C $script:Root -c user.name=Test -c user.email=test@example.com -c commit.gpgsign=false commit -q --no-verify -m 'version'
+            if ($LASTEXITCODE -ne 0) { throw 'git commit failed in the test setup.' }
+        }
+    }
 }
 
 Describe 'Sync-SharedAgents.ps1' {
@@ -67,6 +81,7 @@ Describe 'Sync-SharedAgents.ps1' {
         Initialize-GhMock
         Mock gh { Invoke-GhMock -Arguments $args }
         $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $script:Root = $root
         New-Item -ItemType Directory -Path (Join-Path $root '_shared') -Force | Out-Null
         $script:SyncScript = Join-Path $root 'Sync-SharedAgents.ps1'
         Copy-Item -LiteralPath $script:SourceScript -Destination $script:SyncScript
@@ -93,7 +108,9 @@ Describe 'Sync-SharedAgents.ps1' {
         }
 
         It 'shows a change in letter case only as a difference and writes nothing' {
-            Set-RepoRoute -RemoteText ($script:Shared -replace 'Alpha rules', 'alpha rules')
+            $old = $script:Shared -replace 'Alpha rules', 'alpha rules'
+            Set-SharedHistory -Versions $old
+            Set-RepoRoute -RemoteText $old
             $r = Invoke-Sync
 
             $r.ExitCode | Should -Be 0
@@ -152,7 +169,8 @@ Describe 'Sync-SharedAgents.ps1' {
     }
 
     Context 'merging' {
-        It 'keeps sections that exist only in the target, in place' {
+        It 'updates outdated shared text and keeps sections that exist only in the target, in place' {
+            Set-SharedHistory -Versions (ConvertTo-Lf "# Agent Instructions`n`nOld intro.`n`n## Alpha`n`nOld alpha.`n`n## Beta`n`nBeta rules.`n")
             $remote = ConvertTo-Lf @'
 # Agent Instructions
 
@@ -221,9 +239,56 @@ Beta rules.
             $r.Output | Should -Match "Stopped\s+.*'## Local' more than once"
             Get-WriteCall | Should -BeNullOrEmpty
         }
+
+        It 'stops and shows the edit when a shared section has local edits' {
+            Set-SharedHistory -Versions (ConvertTo-Lf "# Agent Instructions`n`nIntro.`n`n## Beta`n`nOld beta.`n")
+            Set-RepoRoute -RemoteText ($script:Shared -replace 'Beta rules\.', "Beta rules.`n`nRepo-only note.")
+            $r = Invoke-Sync -Parameters @{ Apply = $true }
+
+            $r.ExitCode | Should -Be 1
+            $r.Output | Should -Match "Differences in '## Beta' in acme/template-client"
+            $r.Output | Should -Match '-Repo-only note\.'
+            $r.Output | Should -Match "template-client\s+Stopped\s+Local edits in shared text: '## Beta'"
+            Get-WriteCall | Should -BeNullOrEmpty
+        }
+
+        It 'counts any other shared text as a local edit when there is no git history' {
+            Set-RepoRoute -RemoteText ($script:Shared -replace 'Intro\.', 'Our intro.')
+            $r = Invoke-Sync
+
+            $r.ExitCode | Should -Be 1
+            $r.Output | Should -Match 'no git history found'
+            $r.Output | Should -Match 'Stopped\s+Local edits in shared text: the text before the first ## heading'
+        }
+
+        It 'removes a section that the shared copy no longer has' {
+            $old = $script:Shared + "`n## Gamma`n`nGamma rules.`n"
+            Set-SharedHistory -Versions $old
+            Set-RepoRoute -RemoteText $old
+            $r = Invoke-Sync
+
+            $r.ExitCode | Should -Be 0
+            $r.Output | Should -Match "Removing 1 section\(s\) that the shared copy no longer has: '## Gamma'"
+            $r.Output | Should -Match '-## Gamma'
+            $r.Output | Should -Match 'template-client\s+Differs'
+        }
+
+        It 'stops when a section the shared copy no longer has was edited locally' {
+            Set-SharedHistory -Versions ($script:Shared + "`n## Gamma`n`nGamma rules.`n")
+            Set-RepoRoute -RemoteText ($script:Shared + "`n## Gamma`n`nGamma rules, changed here.`n")
+            $r = Invoke-Sync
+
+            $r.ExitCode | Should -Be 1
+            $r.Output | Should -Match "Stopped\s+Local edits in shared text: '## Gamma' \(removed from the shared copy\)"
+        }
     }
 
     Context 'applying' {
+        BeforeEach {
+            # The target holds an old version of the shared file.
+            Set-SharedHistory -Versions "# Old`n"
+        }
+
         It 'opens a pull request from a new branch and never writes to the default branch' {
             Set-RepoRoute -RemoteText "# Old`n"
             Set-ApplyRoute

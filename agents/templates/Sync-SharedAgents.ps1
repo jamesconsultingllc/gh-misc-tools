@@ -18,14 +18,19 @@
 
     Sections (## headings) that exist only in a target repository are kept
     where they are. Text before the first ## heading, and every shared
-    section, come from the shared copy. The script stops for a repository
-    when it cannot merge safely: a repeated heading, a heading that matches a
-    shared heading except for letter case, or a code block that is never
-    closed.
+    section, come from the shared copy, but only when the target's text
+    matches the current or a past committed version of the shared file. Any
+    other text there is a local edit, and the script stops for that
+    repository and shows the edit. A section that the shared file used to
+    have, and that still matches a past version, is removed.
 
-    Requires the GitHub CLI (gh). Reading needs read access. -Apply needs
-    permission to push branches and open pull requests. Git is used to show
-    differences.
+    The script also stops for a repository when it cannot merge safely: a
+    repeated heading, a heading that matches a shared heading except for
+    letter case, or a code block that is never closed.
+
+    Requires the GitHub CLI (gh) and git. Reading needs read access. -Apply
+    needs permission to push branches and open pull requests. Run it from a
+    full clone: past versions come from the git history of the shared file.
 
 .PARAMETER Org
     GitHub user or organization that owns the template repositories.
@@ -197,26 +202,112 @@ function Split-Section {
     [pscustomobject]@{ Preamble = $preamble; Sections = $sections }
 }
 
+# Returns the text of a section or preamble for comparison, without the
+# blank lines and thematic breaks (---) that separate it from the next one.
+function Get-ChunkText {
+    param([Collections.Generic.List[string]]$Lines)
+    $end = $Lines.Count
+    while ($end -gt 0 -and $Lines[$end - 1] -match '^[ \t]*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})?$') { $end-- }
+    return ($Lines.GetRange(0, $end) -join "`n")
+}
+
+# Runs git and decodes its output as UTF-8, whatever the console encoding.
+function Invoke-Git {
+    param([string]$Directory, [string[]]$Arguments)
+    $psi = [Diagnostics.ProcessStartInfo]::new('git')
+    foreach ($a in @('-C', $Directory) + $Arguments) { $psi.ArgumentList.Add($a) }
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = $Utf8NoBom
+    $process = [Diagnostics.Process]::Start($psi)
+    $stdout = $process.StandardOutput.ReadToEndAsync()
+    $stderr = $process.StandardError.ReadToEnd()
+    $process.WaitForExit()
+    [pscustomobject]@{ ExitCode = $process.ExitCode; Output = $stdout.Result; Error = $stderr.Trim() }
+}
+
+# Indexes every committed version of the shared file, plus the current text.
+# A target's shared section is replaced only when its text is in this index.
+function New-SharedIndex {
+    param([string]$Directory, [string]$RelativePath, [string]$Current)
+    $versions = [Collections.Generic.List[string]]::new()
+    $versions.Add($Current)
+    $log = Invoke-Git -Directory $Directory -Arguments @('log', '--format=%H', '--', $RelativePath)
+    if ($log.ExitCode -eq 0) {
+        foreach ($sha in ($log.Output -split "`n")) {
+            if ($sha -notmatch '^[0-9a-f]{40,64}$') { continue }
+            $show = Invoke-Git -Directory $Directory -Arguments @('show', "${sha}:./$RelativePath")
+            # The commit that deleted or renamed the file has no version to add.
+            if ($show.ExitCode -eq 0) { $versions.Add((ConvertTo-NormalizedText $show.Output)) }
+        }
+    }
+    $shallow = Invoke-Git -Directory $Directory -Arguments @('rev-parse', '--is-shallow-repository')
+    $index = [pscustomobject]@{
+        Versions  = $versions.Count
+        Shallow   = ($shallow.ExitCode -eq 0 -and $shallow.Output.Trim() -eq 'true')
+        Preambles = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        Sections  = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        Headings  = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    }
+    foreach ($text in $versions) {
+        # A past version that cannot be split adds nothing; skip it.
+        try { $split = Split-Section -Text $text -Name 'A past version of the shared AGENTS.md' } catch { continue }
+        [void]$index.Preambles.Add((Get-ChunkText $split.Preamble))
+        foreach ($section in $split.Sections) {
+            [void]$index.Sections.Add((Get-ChunkText $section.Lines))
+            [void]$index.Headings.Add($section.Heading)
+        }
+    }
+    return $index
+}
+
 # Builds the proposed file: the shared copy, plus every section that exists
 # only in the target, placed after the shared section it followed before.
+# Shared text in the target that matches no known shared version is a local
+# edit. It is returned in LocalEdits, and the caller must not write.
 function Merge-SharedAgent {
-    param([string]$Shared, [string]$Target, [string]$TargetName)
+    param([string]$Shared, [string]$Target, [string]$TargetName, $Index)
     $s = Split-Section -Text $Shared -Name 'The shared AGENTS.md'
     $t = Split-Section -Text $Target -Name "AGENTS.md in $TargetName"
-    $sharedExact = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $sharedByHeading = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
     $sharedFolded = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($section in $s.Sections) {
-        [void]$sharedExact.Add($section.Heading)
+        $sharedByHeading[$section.Heading] = $section
         $sharedFolded[$section.Heading] = $section.Heading
     }
+    $localEdits = [Collections.Generic.List[object]]::new()
+    $removed = [Collections.Generic.List[string]]::new()
+
+    $targetPreamble = Get-ChunkText $t.Preamble
+    $sharedPreamble = Get-ChunkText $s.Preamble
+    if (-not [string]::Equals($targetPreamble, $sharedPreamble, [StringComparison]::Ordinal) -and
+        -not $Index.Preambles.Contains($targetPreamble)) {
+        $localEdits.Add([pscustomobject]@{ Name = 'the text before the first ## heading'; Current = $targetPreamble; Shared = $sharedPreamble })
+    }
+
     $anchors = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
     $after = ''
     $kept = 0
     foreach ($section in $t.Sections) {
-        if ($sharedExact.Contains($section.Heading)) { $after = $section.Heading; continue }
+        $text = Get-ChunkText $section.Lines
+        if ($sharedByHeading.ContainsKey($section.Heading)) {
+            $sharedText = Get-ChunkText $sharedByHeading[$section.Heading].Lines
+            if (-not [string]::Equals($text, $sharedText, [StringComparison]::Ordinal) -and -not $Index.Sections.Contains($text)) {
+                $localEdits.Add([pscustomobject]@{ Name = "'## $($section.Heading)'"; Current = $text; Shared = $sharedText })
+            }
+            $after = $section.Heading
+            continue
+        }
         if ($sharedFolded.ContainsKey($section.Heading)) {
             throw ("AGENTS.md in $TargetName has '## $($section.Heading)', which differs from the shared " +
                 "heading '## $($sharedFolded[$section.Heading])' only in letter case. Fix the heading by hand.")
+        }
+        if ($Index.Headings.Contains($section.Heading)) {
+            # The shared file used to have this section and no longer does.
+            if ($Index.Sections.Contains($text)) { $removed.Add($section.Heading) }
+            else { $localEdits.Add([pscustomobject]@{ Name = "'## $($section.Heading)' (removed from the shared copy)"; Current = $text; Shared = '' }) }
+            continue
         }
         if (-not $anchors.ContainsKey($after)) { $anchors[$after] = [Collections.Generic.List[object]]::new() }
         $anchors[$after].Add($section)
@@ -231,7 +322,12 @@ function Merge-SharedAgent {
             foreach ($local in $anchors[$section.Heading]) { $out.AddRange($local.Lines) }
         }
     }
-    [pscustomobject]@{ Text = (ConvertTo-NormalizedText ($out -join "`n")); Kept = $kept }
+    [pscustomobject]@{
+        Text       = (ConvertTo-NormalizedText ($out -join "`n"))
+        Kept       = $kept
+        Removed    = $removed
+        LocalEdits = $localEdits
+    }
 }
 
 function Show-Difference {
@@ -262,7 +358,7 @@ function Get-SourceDescription {
 }
 
 function Sync-Repository {
-    param([string]$Name, [string]$Shared, [string]$SourceText)
+    param([string]$Name, [string]$Shared, [string]$SourceText, $Index)
     $repo = "$Org/$Name"
     $result = [pscustomobject]@{ Repo = $Name; Status = 'Failed'; Detail = '' }
     Write-Host ''
@@ -298,10 +394,24 @@ function Sync-Repository {
         Write-Host "$TargetPath does not exist on $defaultBranch."
     }
     else {
-        try { $merge = Merge-SharedAgent -Shared $Shared -Target $remoteText -TargetName $repo }
+        try { $merge = Merge-SharedAgent -Shared $Shared -Target $remoteText -TargetName $repo -Index $Index }
         catch { $result.Status = 'Stopped'; $result.Detail = $_.Exception.Message; return $result }
+        if ($merge.LocalEdits.Count -gt 0) {
+            foreach ($edit in $merge.LocalEdits) {
+                Show-Difference -Label "$($edit.Name) in $repo" -Current "$($edit.Current)`n" -Proposed "$($edit.Shared)`n"
+            }
+            $names = ($merge.LocalEdits | ForEach-Object Name) -join ', '
+            $result.Status = 'Stopped'
+            $result.Detail = ("Local edits in shared text: $names. They match no version of the shared file, so " +
+                'replacing them would lose them. Move repo-only text into its own ## section in that repo, or ' +
+                'add it to the shared file, then run again.')
+            return $result
+        }
         $proposed = $merge.Text
         if ($merge.Kept -gt 0) { Write-Host "Keeping $($merge.Kept) section(s) that exist only in $repo." }
+        if ($merge.Removed.Count -gt 0) {
+            Write-Host "Removing $($merge.Removed.Count) section(s) that the shared copy no longer has: $(($merge.Removed | ForEach-Object { "'## $_'" }) -join ', ')."
+        }
         if ([string]::Equals($proposed, $remoteText, [StringComparison]::Ordinal)) {
             $result.Status = 'No changes'
             $result.Detail = "Matches $defaultBranch at $baseSha."
@@ -353,8 +463,9 @@ function Sync-Repository {
     $body = @"
 Updates the root AGENTS.md from the shared copy in $SourceText.
 
-- Shared sections and the text before the first ## heading come from the shared copy.
+- Shared sections and the text before the first ## heading are replaced with the shared copy. Each one in this repository matched the current or a past version of the shared file, so no local edit is lost.
 - Sections that exist only in this repository are kept where they were.
+- Sections that the shared copy no longer has are removed.
 
 Review the diff before merging. Opened by Sync-SharedAgents.ps1.
 "@
@@ -402,13 +513,25 @@ try {
         exit 1
     }
     $sourceText = Get-SourceDescription -Directory $scriptDir
+    try { $index = New-SharedIndex -Directory $scriptDir -RelativePath '_shared/AGENTS.md' -Current $shared }
+    catch {
+        Write-Failure "Cannot read past versions of the shared file: $($_.Exception.Message)"
+        exit 1
+    }
     $mode = if ($Apply) { 'opening pull requests' } else { 'showing differences only' }
     Write-Host "Shared source: $sourcePath ($sourceText)"
+    Write-Host "Known versions of the shared file: $($index.Versions) (current copy plus git history)"
+    if ($index.Versions -le 1) {
+        Write-Host 'Note: no git history found. Shared text in a target that differs from the current copy counts as a local edit.'
+    }
+    elseif ($index.Shallow) {
+        Write-Host "Note: this clone is shallow, so older versions may be missing. Run 'git fetch --unshallow' for a full check."
+    }
     Write-Host "Mode: $mode"
 
     $results = foreach ($name in $Repos) {
         try {
-            Sync-Repository -Name $name -Shared $shared -SourceText $sourceText
+            Sync-Repository -Name $name -Shared $shared -SourceText $sourceText -Index $index
         }
         catch {
             [pscustomobject]@{ Repo = $name; Status = 'Failed'; Detail = $_.Exception.Message }
