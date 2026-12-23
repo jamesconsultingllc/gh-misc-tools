@@ -526,13 +526,17 @@ In a private repository, get the independent review of each branch's final head 
 `git push` below (see [Review Gates by Visibility](#review-gates-by-visibility)).
 
 ```bash
+# The repo's own AGENTS.md names its version file. Set it first, for example
+# src/version.json in the library template. Leave it empty if there is none.
+VERSION_FILE=version.json
+
 # 1. Cut the release branch from the fetched develop tip, in its own worktree.
 git fetch origin
 git worktree add -b release/2.0.0 ../myrepo-release-2.0.0 origin/develop
 cd ../myrepo-release-2.0.0 || exit 1
 #    If the project has a version file, set the release-candidate version and
 #    commit it on its own (for NBGV: "version": "2.0.0-rc.{height}").
-git add -- version.json
+git add -- "$VERSION_FILE"
 git commit -m "chore: set version 2.0.0-rc"
 git push -u origin release/2.0.0
 # -> CI may publish release candidates (for example 2.0.0-rc.N) from this branch
@@ -548,8 +552,8 @@ gh pr create --base main --head release/2.0.0 --title "Release 2.0.0"
 git fetch origin
 git worktree add -b chore/version-2.0.0 ../myrepo-version-2.0.0 origin/main
 cd ../myrepo-version-2.0.0 || exit 1
-#    set "version": "2.0.0" in version.json, then:
-git add -- version.json
+#    set "version": "2.0.0" in the version file, then:
+git add -- "$VERSION_FILE"
 git commit -m "chore: bump version to 2.0.0"
 git push -u origin chore/version-2.0.0
 gh pr create --base main --title "chore: bump version to 2.0.0"
@@ -569,9 +573,12 @@ git fetch origin
 git worktree add -b merge/2.0.0-into-develop ../myrepo-merge-2.0.0 origin/develop
 cd ../myrepo-merge-2.0.0 || exit 1
 git merge --no-ff --no-commit origin/main
-#    Keep develop's version file (skip this line if there is none), resolve
-#    any other conflicts, then commit the merge:
-git checkout origin/develop -- version.json
+#    Keep develop's version file, and stop if it still differs from develop:
+if [ -n "$VERSION_FILE" ]; then
+  git checkout origin/develop -- "$VERSION_FILE" || exit 1
+  git diff --cached --quiet origin/develop -- "$VERSION_FILE" || exit 1
+fi
+#    Resolve any other conflicts, then commit the merge:
 git commit -m "Merge 2.0.0 from main into develop"
 git push -u origin merge/2.0.0-into-develop
 gh pr create --base develop --title "Back-merge 2.0.0 into develop"
@@ -584,7 +591,8 @@ gh pr create --base develop --title "Back-merge 2.0.0 into develop"
 git fetch origin
 git worktree add -b hotfix/2.0.1 ../myrepo-hotfix-2.0.1 origin/main
 cd ../myrepo-hotfix-2.0.1 || exit 1
-# Fix with tests, commit, then bump the version file to 2.0.1 in its own commit.
+# Fix with tests, commit, then bump the version file ($VERSION_FILE, as in the
+# release steps) to 2.0.1 in its own commit.
 # Private repo: get the independent review of the final head first
 # (see Review Gates by Visibility).
 git push -u origin hotfix/2.0.1
