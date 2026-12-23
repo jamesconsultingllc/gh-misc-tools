@@ -538,4 +538,52 @@ Describe 'Deploy-Skill.ps1' {
             (Read-Tree (Join-Path $repo '.github/skills' $script:Skill))['SKILL.md'] | Should -BeExactly $script:Files['SKILL.md']
         }
     }
+
+    # Windows marks folders synced by OneDrive and other cloud providers as
+    # reparse points that are not links. Tests cannot create such a folder,
+    # so they pass Test-IsLink objects that look like one.
+    Context 'link detection' {
+        BeforeAll {
+            $ast = [Management.Automation.Language.Parser]::ParseFile($script:Deployer, [ref]$null, [ref]$null)
+            $definition = $ast.Find({
+                    param($node)
+                    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Test-IsLink'
+                }, $true)
+            . ([scriptblock]::Create($definition.Extent.Text))
+
+            # A folder Windows marks as a reparse point that is not a link.
+            function New-FakeItem {
+                param([scriptblock]$Resolve)
+                $item = [pscustomobject]@{ Attributes = [IO.FileAttributes]'Directory, ReparsePoint' }
+                $item | Add-Member -MemberType ScriptMethod -Name ResolveLinkTarget -Value $Resolve
+                $item
+            }
+        }
+
+        It 'accepts a reparse point that is not a link, such as a OneDrive folder' {
+            Test-IsLink (New-FakeItem { param($final) $null }) | Should -BeFalse
+        }
+
+        It 'refuses an item with a link target' {
+            Test-IsLink (New-FakeItem { param($final) [IO.DirectoryInfo]::new($TestDrive) }) | Should -BeTrue
+        }
+
+        It 'refuses an item whose link target cannot be read' {
+            Test-IsLink (New-FakeItem { param($final) throw 'simulated read failure' }) | Should -BeTrue
+        }
+
+        It 'tells real folders and files from real links' {
+            $folder = Join-Path $TestDrive ('real-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $folder | Out-Null
+            $file = Join-Path $folder 'file.txt'
+            [IO.File]::WriteAllText($file, "text`n")
+            $link = Join-Path $TestDrive ('link-' + [guid]::NewGuid().ToString('N'))
+            $type = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+            New-Item -ItemType $type -Path $link -Target $folder | Out-Null
+
+            Test-IsLink (Get-Item -LiteralPath $folder -Force) | Should -BeFalse
+            Test-IsLink (Get-Item -LiteralPath $file -Force) | Should -BeFalse
+            Test-IsLink (Get-Item -LiteralPath $link -Force) | Should -BeTrue
+        }
+    }
 }

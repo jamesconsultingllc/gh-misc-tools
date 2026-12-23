@@ -179,9 +179,14 @@ function Get-GitBlobId {
     return [Convert]::ToHexString($hash).ToLowerInvariant()
 }
 
+# True for a symbolic link or junction, and when the link target cannot be
+# read. Other reparse points, such as folders synced by OneDrive, are
+# ordinary folders and files. A method call, not the LinkTarget property,
+# because PowerShell hides errors thrown by property getters.
 function Test-IsLink {
-    param([IO.FileSystemInfo]$Item)
-    return [bool]($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)
+    param($Item)
+    try { return $null -ne $Item.ResolveLinkTarget($false) }
+    catch { return $true }
 }
 
 # Returns Path with every symbolic link or junction in it, its parent
