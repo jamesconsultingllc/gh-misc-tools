@@ -664,7 +664,7 @@ review is the gate depends on whether the repository is public or private.
 
 2. **Watch for comments** — Monitor the PR for Copilot review comments as they arrive.
 3. **Address every comment** — For each comment, either:
-   - **Fix it** — Make the code change, push, and **resolve the conversation**, or
+   - **Fix it** — Make the code change, run the tests, push, and **resolve the conversation**. In a private repository, push only after an independent review of the new commit is clean (see [Review Gates by Visibility](#review-gates-by-visibility)), or
    - **Justify it** — Reply with a clear, specific reason the comment does not apply (link to existing analyzer rules, architecture tests, OWASP guidance, or the relevant section of `AGENTS.md` / `src/AGENTS.md` when applicable), then **resolve the conversation**.
 4. **Re-request Copilot review** — After pushing fixes (or justifying-and-resolving), **re-request a Copilot review** on the PR (run the same `gh pr edit <PR#> --add-reviewer @copilot` command again).
 5. **Iterate** — Repeat steps 2–4 until a **completed** Copilot review of the PR's **current head commit** returns **zero new comments** and no review thread is unresolved. That clean review of the exact head is the review gate.
