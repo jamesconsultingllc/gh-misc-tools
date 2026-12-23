@@ -370,50 +370,67 @@ Follow repo commit conventions:
 - Reference the review batch when relevant, e.g.
   `fix(testimonials): address Copilot round 2 (a11y, alt text)`.
 
-The checkout must be the pull request's head commit. Otherwise the push
-lands on another branch, and the pull request never gets the fix. This
-block commits only on top of the PR head, pushes, then checks that the PR
-now points at the pushed commit. Stop if it prints `BLOCKED`. If the push
-failed, fix the cause and run the block again: it pushes the commit it
-already made instead of committing again. If fixing the cause changed
-files, it stops until you add them to that commit.
+Push only to the pull request's own branch. A matching commit does not
+prove which branch you are on: several branches can point at one commit,
+and a bare `git push` publishes whatever the current branch tracks. So
+this block reads the PR's head repository and branch from GitHub, finds
+the remote whose URL is that repository, and pushes with an explicit
+refspec. It never force-pushes. Fork PRs work when you have a remote for
+the fork and may push to it.
+
+It stops with `BLOCKED` before committing when GitHub returns an empty
+value, when no remote matches, or when the head branch is the base
+branch, the head repository's default branch or a protected branch. Stop
+if it prints `BLOCKED`. If the push failed, fix the cause and run the
+block again: it makes the same checks, then pushes the commit it already
+made. If fixing the cause changed files, it stops until you add them to
+that commit.
 
 ```bash
-pr_head=$(gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid -q .headRefOid)
-ready=false
-if [ -z "$pr_head" ]; then
-  echo "BLOCKED: cannot read the head of PR $PR."
-elif [ "$(git rev-parse HEAD)" = "$pr_head" ]; then
-  if git add -A &&
-     git commit -m "fix(<scope>): address Copilot round <N> (<short summary>)"; then
-    ready=true
-  else
-    echo "BLOCKED: the commit failed. Nothing was pushed."
+push_fix() {
+  local pr_head head_branch base_branch head_repo default_branch protected
+  local want remote r url pushed now
+  { read -r pr_head; read -r head_branch; read -r base_branch; read -r head_repo; } < <(
+    gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid,headRefName,baseRefName,headRepository \
+      --jq '.headRefOid, .headRefName, .baseRefName, .headRepository.nameWithOwner')
+  if [ -z "$pr_head" ] || [ -z "$head_branch" ] || [ -z "$base_branch" ] || [ -z "$head_repo" ]; then
+    echo "BLOCKED: cannot read the head of PR $PR. This run did not commit or push."; return 1
   fi
-elif [ "$(git rev-parse HEAD^)" = "$pr_head" ]; then
-  if [ -n "$(git status --porcelain)" ]; then
-    echo "BLOCKED: files changed after the earlier commit. Add them to it (git add -A && git commit --amend --no-edit), then run this block again."
-  else
-    echo "Pushing the commit from the earlier attempt: $(git rev-parse HEAD)"
-    ready=true
+  default_branch=$(gh api "repos/$head_repo" --jq .default_branch)
+  protected=$(gh api "repos/$head_repo/branches/$head_branch" --jq .protected)
+  if [ -z "$default_branch" ] || [ "$head_branch" = "$base_branch" ] ||
+     [ "$head_branch" = "$default_branch" ] || [ "$protected" != false ]; then
+    echo "BLOCKED: '$head_branch' in $head_repo is a base, default or protected branch, or GitHub did not say. This run did not commit or push."; return 1
   fi
-else
-  echo "BLOCKED: this checkout is not the head of PR $PR ($pr_head). Check out its head branch first."
-fi
-if [ "$ready" = true ]; then
-  if ! git push; then
-    echo "BLOCKED: the push failed. The commit is only local. Fix the cause, then run this block again. If the fix changed files, add them to the commit first."
-  else
-    pushed=$(git rev-parse HEAD)
-    for _ in 1 2 3 4 5; do
-      now=$(gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid -q .headRefOid)
-      [ "$now" = "$pushed" ] && break
-      sleep 3
-    done
-    if [ "$now" = "$pushed" ]; then echo "PUSHED: PR $PR is at $pushed"
-    else echo "BLOCKED: PR $PR is at ${now:-unknown}, not $pushed. The push did not reach the PR."; fi
+  want=$(printf '%s' "$head_repo" | tr '[:upper:]' '[:lower:]')
+  remote=
+  for r in $(git remote); do
+    url=$(git config --get "remote.$r.pushurl" || git config --get "remote.$r.url")
+    url=$(printf '%s' "$url" | tr '[:upper:]' '[:lower:]'); url=${url%/}; url=${url%.git}
+    case "$url" in
+      "https://github.com/$want" | "git@github.com:$want" | "ssh://git@github.com/$want") remote=$r; break ;;
+    esac
+  done
+  if [ -z "$remote" ]; then
+    echo "BLOCKED: no remote points at $head_repo. Add one (git remote add <name> https://github.com/$head_repo.git), then run this block again. This run did not commit or push."; return 1
   fi
-fi
+  if [ "$(git rev-parse HEAD)" = "$pr_head" ]; then
+    { git add -A && git commit -m "fix(<scope>): address Copilot round <N> (<short summary>)"; } ||
+      { echo "BLOCKED: the commit failed. Nothing was pushed."; return 1; }
+  elif [ "$(git rev-parse -q --verify HEAD^)" != "$pr_head" ] || [ -n "$(git status --porcelain)" ]; then
+    echo "BLOCKED: HEAD must be the head of PR $PR ($pr_head), or one commit on top of it with nothing left uncommitted. To add later changes to that commit: git add -A && git commit --amend --no-edit"; return 1
+  fi
+  git push "$remote" "HEAD:refs/heads/$head_branch" ||
+    { echo "BLOCKED: the push failed. The commit is only local. Fix the cause, then run this block again. If the fix changed files, add them to the commit first."; return 1; }
+  pushed=$(git rev-parse HEAD)
+  for _ in 1 2 3 4 5; do
+    now=$(gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid -q .headRefOid)
+    [ "$now" = "$pushed" ] && { echo "PUSHED: PR $PR is at $pushed ($head_repo:$head_branch)"; return 0; }
+    sleep 3
+  done
+  echo "BLOCKED: PR $PR is at ${now:-unknown}, not $pushed. The push did not reach the PR."; return 1
+}
+push_fix
 ```
 
 ### Step 7: Resolve every addressed thread
