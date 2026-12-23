@@ -170,14 +170,18 @@ while : ; do
           }
         }
       }
-    }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR")
-  page_open=$(echo "$pc_page" | jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved==false)] | length')
+    }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR") \
+    || { open_threads=unknown; break; }
+  page_open=$(echo "$pc_page" | jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved==false)] | length') \
+    || { open_threads=unknown; break; }
   open_threads=$(( open_threads + page_open ))
   pc_has=$(echo "$pc_page" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage')
   [ "$pc_has" = "true" ] || break
   pc_cursor=$(echo "$pc_page" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor')
 done
-if [ "$open_threads" -gt 0 ]; then
+if [ "$open_threads" = unknown ]; then
+  echo "BLOCKED: cannot read the review threads. Nothing was requested."
+elif [ "$open_threads" -gt 0 ]; then
   echo "unresolved threads exist (open=$open_threads); skipping re-request, going to Step 3"
   # Stop Step 2 here. The poll below is intentionally inside the `else`
   # branch so a copy/paste run of this whole block does the right thing
@@ -302,7 +306,8 @@ while : ; do
           }
         }
       }
-    }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR")
+    }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR") \
+    || { echo "BLOCKED: the thread query failed. The list above is not complete."; break; }
   echo "$page" | jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved==false)]'
   has=$(echo "$page" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage')
   [ "$has" = "true" ] || break
@@ -330,7 +335,8 @@ while : ; do
           }
         }
       }
-    }' -F id="$THREAD_ID")
+    }' -F id="$THREAD_ID") \
+    || { echo "BLOCKED: the comment query failed. The list above is not complete."; break; }
   echo "$cpage" | jq '.data.node.comments.nodes'
   has=$(echo "$cpage" | jq -r '.data.node.comments.pageInfo.hasNextPage')
   [ "$has" = "true" ] || break
@@ -428,10 +434,11 @@ push_fix() {
   { read -r pr_head; read -r head_branch; read -r base_branch; read -r head_repo; read -r branch_uri; } < <(
     gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid,headRefName,baseRefName,headRepository \
       --jq '.headRefOid, .headRefName, .baseRefName, .headRepository.nameWithOwner, (.headRefName | @uri)')
-  if [ -z "$pr_head" ] || [ -z "$head_branch" ] || [ -z "$base_branch" ] || [ -z "$head_repo" ]; then
+  if [ -z "$pr_head" ] || [ -z "$head_branch" ] || [ -z "$base_branch" ] || [ -z "$head_repo" ] || [ -z "$branch_uri" ]; then
     echo "BLOCKED: cannot read the head of PR $PR. This run did not commit or push."; return 1
   fi
-  default_branch=$(gh api "repos/$head_repo" --jq .default_branch)
+  # On an HTTP error, gh prints the error body even with --jq: use only a success.
+  default_branch=$(gh api "repos/$head_repo" --jq '.default_branch // empty') || default_branch=
   if [ -z "$default_branch" ] || [ "$head_branch" = "$base_branch" ] ||
      [ "$head_branch" = "$default_branch" ] ||
      ! no_pr_rule "repos/$head_repo/rules/branches/$branch_uri?per_page=100" \
