@@ -387,15 +387,29 @@ It stops with `BLOCKED` before committing when GitHub returns an empty
 value, when no remote matches, or when the head branch is the base branch,
 the head repository's default branch, or a branch that a ruleset or a
 classic branch protection rule lets change only through pull requests.
-Only admins can read the classic rule; GitHub rejects other users' pushes
-to such a branch anyway. Stop if it prints `BLOCKED`. If the push
+It also stops when GitHub does not answer either rule lookup. Only admins
+can read the classic rule: others get a 404, and GitHub rejects their
+pushes to such a branch anyway. Stop if it prints `BLOCKED`. If the push
 failed, fix the cause and run the block again: it makes the same checks,
 then pushes the commit it already made. If fixing the cause changed files,
 it stops until you add them to that commit.
 
 ```bash
+# Succeeds only when GitHub says that no rule here requires a pull request.
+# An outage, an unreadable answer or a refused lookup fails. Two answers mean
+# "no such rule": a 404 from the classic-rule lookup, and the 403 that private
+# repositories on a free plan get, where neither kind of rule can exist.
+no_pr_rule() {
+  local out
+  if out=$(gh api "$1" --jq "$2" 2>/dev/null); then [ "$out" = 0 ]; return; fi
+  case "$out" in
+    *'Upgrade to GitHub'*'or make this repository public'*) return 0 ;;
+    *'"status":"404"'*) [ "$3" = none-is-404 ] ;;
+    *) return 1 ;;
+  esac
+}
 push_fix() {
-  local pr_head head_branch base_branch head_repo branch_uri default_branch needs_pr
+  local pr_head head_branch base_branch head_repo branch_uri default_branch
   local want url norm target pushed now
   { read -r pr_head; read -r head_branch; read -r base_branch; read -r head_repo; read -r branch_uri; } < <(
     gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid,headRefName,baseRefName,headRepository \
@@ -404,11 +418,11 @@ push_fix() {
     echo "BLOCKED: cannot read the head of PR $PR. This run did not commit or push."; return 1
   fi
   default_branch=$(gh api "repos/$head_repo" --jq .default_branch)
-  needs_pr=$(gh api "repos/$head_repo/rules/branches/$branch_uri?per_page=100" \
-    --jq '[.[] | select(.type == "pull_request")] | length')
   if [ -z "$default_branch" ] || [ "$head_branch" = "$base_branch" ] ||
-     [ "$head_branch" = "$default_branch" ] || [ "$needs_pr" != 0 ] ||
-     gh api "repos/$head_repo/branches/$branch_uri/protection/required_pull_request_reviews" --silent 2>/dev/null; then
+     [ "$head_branch" = "$default_branch" ] ||
+     ! no_pr_rule "repos/$head_repo/rules/branches/$branch_uri?per_page=100" \
+       '[.[] | select(.type == "pull_request")] | length' ||
+     ! no_pr_rule "repos/$head_repo/branches/$branch_uri/protection/required_pull_request_reviews" 1 none-is-404; then
     echo "BLOCKED: '$head_branch' in $head_repo is the base branch, the default branch or a pull-request-only branch, or GitHub did not say. This run did not commit or push."; return 1
   fi
   want=$(printf '%s' "$head_repo" | tr '[:upper:]' '[:lower:]')
