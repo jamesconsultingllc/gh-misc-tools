@@ -382,18 +382,38 @@ Follow repo commit conventions:
 - Reference the review batch when relevant, e.g.
   `fix(testimonials): address Copilot round 2 (a11y, alt text)`.
 
+The checkout must be the pull request's head commit. Otherwise the push
+lands on another branch, and the pull request never gets the fix. This
+block commits and pushes only from the PR head, then checks that the PR
+now points at the pushed commit. Stop if it prints `BLOCKED`.
+
 ```bash
-git status --short                 # confirm exactly which files changed
 files=(src/example.ts src/example.test.ts)   # replace with the files you changed and checked
-git add -- "${files[@]}"
-git diff --cached --stat           # confirm what will be committed
-git commit -m "fix(<scope>): address Copilot round <N> (<short summary>)"
-git push
+pr_head=$(gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid -q .headRefOid)
+if [ -z "$pr_head" ] || [ "$(git rev-parse HEAD)" != "$pr_head" ]; then
+  echo "BLOCKED: this checkout is not the head of PR $PR (${pr_head:-unknown}). Check out its head branch first."
+elif ! { git status --short &&               # confirm exactly which files changed
+         git add -- "${files[@]}" &&
+         git diff --cached --stat &&         # confirm what will be committed
+         git commit -m "fix(<scope>): address Copilot round <N> (<short summary>)" &&
+         git push; }; then
+  echo "BLOCKED: the commit or the push failed."
+else
+  pushed=$(git rev-parse HEAD)
+  for _ in 1 2 3 4 5; do
+    now=$(gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid -q .headRefOid)
+    [ "$now" = "$pushed" ] && break
+    sleep 3
+  done
+  if [ "$now" = "$pushed" ]; then echo "PUSHED: PR $PR is at $pushed"
+  else echo "BLOCKED: PR $PR is at ${now:-unknown}, not $pushed. The push did not reach the PR."; fi
+fi
 ```
 
 ### Step 7: Resolve every addressed thread
 
-For each thread fixed by the commit you just pushed, mark it resolved:
+Do this only after Step 6 printed `PUSHED`. For each thread fixed by the
+commit you just pushed, mark it resolved:
 
 ```bash
 gh api graphql -f query='mutation { resolveReviewThread(input:{threadId:"<THREAD_ID>"}) { thread { isResolved } } }'
