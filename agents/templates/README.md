@@ -13,39 +13,31 @@ Scripts, shared content, and an AI agent skill for managing agent instruction te
 
 ## File Structure (in each template repo)
 
-```
-AGENTS.md                          ← Shared rules (auto-discovered by Copilot agent, Codex, Jules, etc.)
-CLAUDE.md                          ← Pointer → AGENTS.md (auto-discovered by Claude)
-.github/copilot-instructions.md   ← Pointer → AGENTS.md (auto-discovered by Copilot Chat)
-src/AGENTS.md                      ← Stack-specific rules (closest file wins)
-```
+| Path | What it holds |
+|------|---------------|
+| `AGENTS.md` | Shared rules (auto-discovered by the Copilot agent, Codex, Jules and others) |
+| `CLAUDE.md` | Pointer to `AGENTS.md` (auto-discovered by Claude) |
+| `.github/copilot-instructions.md` | Pointer to `AGENTS.md` (auto-discovered by Copilot Chat) |
+| `src/AGENTS.md` | Stack-specific rules (the closest file wins) |
 
 ## This Repo Structure
 
-```
-gh-misc-tools/
-└── agents/
-    ├── templates/
-    │   ├── _shared/AGENTS.md          # Master shared instructions (single source of truth)
-    │   ├── library-nuget/             # GH Actions workflows for .NET library publishing
-    │   │   ├── .github/workflows/     #   ci.yml + publish.yml (NuGet Trusted Publishing + Trusted Signing OIDC)
-    │   │   └── README.md              #   Setup guide for the workflows
-    │   ├── Add-AgentInstructions.ps1  # Pull template from GitHub into a target repo
-    │   ├── Sync-SharedAgents.ps1      # Diff _shared/AGENTS.md against the 3 template repos; -Apply opens PRs
-    │   └── README.md                  # This file
-    └── skills/
-        ├── Deploy-Skill.ps1           # Skill deployer (invoked by `gh misc-tools deploy-skill`)
-        ├── apply-agent-instructions/  # Agent skill for intelligent merge
-        │   ├── SKILL.md
-        │   └── references/
-        │       └── architecture.md
-        └── iterate-pr-review/          # PR review iteration skill
-            └── SKILL.md
-
-Also at the repo root:
-  gh-misc-tools                       # gh CLI extension entry point
-                                       # (gh extension install jamesconsultingllc/gh-misc-tools)
-```
+| Path | What it is |
+|------|------------|
+| `gh-misc-tools` | gh CLI extension entry point (`gh extension install jamesconsultingllc/gh-misc-tools`) |
+| `agents/templates/_shared/AGENTS.md` | Master shared instructions (single source of truth) |
+| `agents/templates/Add-AgentInstructions.ps1` | Install the four instruction files from one commit of a template repo |
+| `agents/templates/Sync-SharedAgents.ps1` | Show how `_shared/AGENTS.md` differs from the 3 template repos; `-Apply` opens pull requests |
+| `agents/templates/library-nuget/` | GitHub Actions template for .NET library publishing: one workflow, `.github/workflows/ci.yml` (NuGet Trusted Publishing and Azure Artifact Signing with OIDC), and its `README.md` setup guide |
+| `agents/templates/server-aspnet/` | Staged ASP.NET Core Web API instructions: `src/AGENTS.md`, five `tests/**/AGENTS.md` files and a `README.md`. Not a template repo yet |
+| `agents/templates/README.md` | This file |
+| `agents/skills/Deploy-Skill.ps1` | Skill deployer (run by `gh misc-tools deploy-skill`) |
+| `agents/skills/apply-agent-instructions/` | Skill for an intelligent merge: `SKILL.md` and `references/architecture.md` |
+| `agents/skills/iterate-pr-review/` | Skill that drives a pull request through the review loop: `SKILL.md` |
+| `agents/skills/iterate-plan-review/` | Skill that drives a design plan through an independent review loop: `SKILL.md` |
+| `docs/azure-artifact-signing-setup.md` | Setup guide for Azure Artifact Signing |
+| `tests/` | Pester and Bash tests for the scripts and the `gh misc-tools` command |
+| `.github/workflows/tests.yml` | CI that runs those tests and a workflow linter |
 
 ## Creating a New Repo from a Template
 
@@ -237,3 +229,5 @@ Template repos are snapshots — downstream repos don't auto-update.
 | `gh-misc-tools` | gh CLI extension entry point (`gh misc-tools deploy-skill <name>`) — install via `gh extension install jamesconsultingllc/gh-misc-tools` |
 | `Deploy-Skill.ps1` | Underlying skill deployer (invoked by the gh extension; can also be run directly from a checkout) |
 | `apply-agent-instructions` skill | Agent-driven intelligent merge (detects stack, compares sections, preserves custom content) |
+| `iterate-pr-review` skill | Drives a pull request through the review loop until a review of the exact head is clean |
+| `iterate-plan-review` skill | Drives a design plan through an independent review loop until it is ready to implement |

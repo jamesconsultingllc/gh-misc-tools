@@ -325,9 +325,9 @@ Notable patterns visible in the worked example:
 
 ## See also
 
-- [iterate-pr-review](../iterate-pr-review/SKILL.md) — same loop shape
+- [iterate-pr-review](https://github.com/jamesconsultingllc/gh-misc-tools/blob/main/agents/skills/iterate-pr-review/SKILL.md) — same loop shape
   applied to pull requests instead of plans. The PR-review skill is the
   parent pattern; this is the design-doc analog.
-- [apply-agent-instructions](../apply-agent-instructions/SKILL.md) —
+- [apply-agent-instructions](https://github.com/jamesconsultingllc/gh-misc-tools/blob/main/agents/skills/apply-agent-instructions/SKILL.md) —
   use first when bootstrapping a new repo so that the plan can cite a
   consistent AGENTS.md.

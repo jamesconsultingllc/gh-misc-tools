@@ -27,10 +27,14 @@ NuGet Trusted Publishing matches the **exact workflow filename**, so one file ow
 
 | Trigger | Version source | Job(s) that run |
 |---------|----------------|-----------------|
-| Push/PR to `develop`, `feature/**` | NBGV → `<major>.<minor>.<patch>-alpha.<height>+<sha>` | `build-test` only |
-| Push to `release/**` | NBGV → `<major>.<minor>.<patch>-rc.<height>` | `build-test` + `publish-rc` |
+| Push/PR to `develop`, `main`/`master`, `feature/**`, `hotfix/**` | Preview artifact only: the project's own `VersionPrefix` plus `-ci.<run_number>` (for example `1.0.0-ci.42`). Not NBGV, never published | `build-test` only |
+| Push to `release/**` | NBGV → `<major>.<minor>.<patch>-rc.<height>` (the `-ci.<run_number>` preview artifact is also built) | `build-test` + `publish-rc` |
 | Tag `v<MAJOR>.<MINOR>.<PATCH>` | git tag (must equal NBGV-computed version) | `build-test` + `publish-stable` |
 | `hotfix/*` → merge → tag `v*` | Same as tag flow | Same as tag flow |
+
+Only `publish-rc` and `publish-stable` read the version from NBGV (`dotnet nbgv get-version`)
+and stamp it with `-p:Version`. The `ci.<run_number>` packages from `build-test` are for
+inspection, so they cannot be mistaken for a release.
 
 **Validation guards** the stable job enforces:
 
@@ -64,11 +68,11 @@ dotnet new tool-manifest        # if .config/dotnet-tools.json doesn't exist yet
 dotnet tool install nbgv
 ```
 
-Commit `.config/dotnet-tools.json`. Then create `version.json` **alongside your `Directory.Build.props`** — typically `src/version.json` in this template's layout, or at the repo root if you ship a single-project library without a `src/` folder. The location must match `NBGV_PROJECT_PATH` in `ci.yml` (default: `src`).
+Commit `.config/dotnet-tools.json`. Then create `version.json` **alongside your `Directory.Build.props`** — typically `src/version.json` in this template's layout, or at the repo root if you ship a single-project library without a `src/` folder. The location must match `NBGV_PROJECT_PATH` in `ci.yml` (default: `src`). The `$schema` below is the raw form of the upstream [version.schema.json](https://github.com/dotnet/Nerdbank.GitVersioning/blob/main/src/NerdBank.GitVersioning/version.schema.json).
 
 ```jsonc
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/Nerdbank.GitVersioning/master/src/Nerdbank.GitVersioning/version.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/Nerdbank.GitVersioning/main/src/NerdBank.GitVersioning/version.schema.json",
   "version": "1.0.0-rc.{height}",
   "publicReleaseRefSpec": [
     "^refs/heads/main$",

@@ -64,7 +64,8 @@ Forwarded through to `agents/skills/Deploy-Skill.ps1`:
 
 | Skill | Description |
 |-------|-------------|
-| `iterate-pr-review` | Drive a PR through the Copilot review loop until clean |
+| `iterate-pr-review` | Drive a PR through the Copilot review loop until a review of the exact head is clean |
+| `iterate-plan-review` | Drive a design plan through an independent review loop until it is ready to implement |
 | `apply-agent-instructions` | Intelligent AGENTS.md merge that preserves repo-specific edits |
 
 See [`agents/skills/`](agents/skills/) for SKILL.md sources and
@@ -94,4 +95,4 @@ is not a pass.
 
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).

@@ -23,7 +23,7 @@ metadata:
 # Iterate PR Review
 
 Codifies the **Pull Request Review Workflow** from the shared
-[AGENTS.md](../../templates/_shared/AGENTS.md) so an agent runs it
+[AGENTS.md](https://github.com/jamesconsultingllc/gh-misc-tools/blob/main/agents/templates/_shared/AGENTS.md) so an agent runs it
 autonomously on every PR without being reminded.
 
 ## When to Use
@@ -556,5 +556,5 @@ This skill never merges. Merging is the owner's decision.
 
 ## See also
 
-- [Shared AGENTS.md → Pull Request Review Workflow](../../templates/_shared/AGENTS.md)
+- [Shared AGENTS.md: Pull Request Review Workflow](https://github.com/jamesconsultingllc/gh-misc-tools/blob/main/agents/templates/_shared/AGENTS.md#pull-request-review-workflow)
 - The target repo's own `AGENTS.md` for repo-specific lint/test commands.
