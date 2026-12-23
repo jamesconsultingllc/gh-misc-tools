@@ -11,27 +11,23 @@
 
 ## File Layout in Each Template Repo
 
-```
-AGENTS.md                          ← Shared rules (identical across all 3 repos)
-CLAUDE.md                          ← Pointer → AGENTS.md (for Claude auto-discovery)
-.github/copilot-instructions.md   ← Pointer → AGENTS.md (for Copilot Chat auto-discovery)
-src/AGENTS.md                      ← Stack-specific rules (unique per template)
-```
+| Path | What it holds |
+|------|---------------|
+| `AGENTS.md` | Shared rules. The source is `agents/templates/_shared/AGENTS.md` in gh-misc-tools. `Sync-SharedAgents.ps1` proposes it to each template repo through a pull request, so a template repo can lag behind until that pull request merges. |
+| `CLAUDE.md` | Pointer to `AGENTS.md`, for Claude auto-discovery |
+| `.github/copilot-instructions.md` | Pointer to `AGENTS.md`, for Copilot Chat auto-discovery |
+| `src/AGENTS.md` | Stack-specific rules, different in each template |
 
 ## File Purposes
 
 ### `AGENTS.md` (root)
 
-Universal shared rules that apply to ALL repos regardless of stack:
-
-- Vertical slice implementation workflow
-- BDD/TDD methodology
-- Session management
-- Security requirements (OWASP)
-- Observability (telemetry, metrics, logging)
-- GitFlow branching model
-- Azure DevOps integration
-- Core principles priority order
+Universal shared rules that apply to ALL repos regardless of stack. Topics
+include organization identity, the Copilot reviewer reference, vertical
+slices, BDD/TDD, session management, security, observability, branching,
+pull request review and work tracking. The exact list of sections changes
+over time. Always read it from the file itself (see
+[Section Headings for Merge Comparison](#section-headings-for-merge-comparison)).
 
 ### `src/AGENTS.md` (stack-specific)
 
@@ -93,19 +89,17 @@ Single line: `Read and follow AGENTS.md at the repository root.`
 
 ## Section Headings for Merge Comparison
 
-When comparing existing AGENTS.md against the template, use `## ` (h2) headings as
-section boundaries. These are the expected headings in the shared AGENTS.md:
+Use `## ` (h2) headings as section boundaries. Do not use a fixed list of
+headings: the shared file gains and renames sections over time, and an
+outdated list would call shared sections custom.
 
-1. `## Variables`
-2. `## Vertical Slice Implementation`
-3. `## Workflow: Plan Before Coding`
-4. `## Session Management`
-5. `## Development Methodology: BDD/TDD First`
-6. `## Security Requirements (OWASP)`
-7. `## Observability: Telemetry, Metrics & Logging`
-8. `## Code Documentation`
-9. `## GitFlow Branching`
-10. `## Azure DevOps Integration`
-11. `## Core Principles (Priority Order)`
+1. Take the template file you pulled for this run (the selected template
+   repo's root `AGENTS.md`, or its `src/AGENTS.md` for stack rules).
+2. List every line that starts with `## ` outside fenced code blocks. These
+   are the template's sections.
+3. Compare the target file's `## ` headings with that list, exactly. A
+   heading that matches only when letter case is ignored is not a match: ask
+   the user which one to keep.
 
-Any heading NOT in this list is repo-specific custom content and must be preserved.
+A heading in the target that is not in the template's list is custom
+content and must be preserved.
