@@ -171,8 +171,9 @@ function Get-TemplateFile {
     catch {
         throw "$Path in $Repo is not valid base64-encoded UTF-8 text."
     }
+    $text = ConvertTo-NormalizedText $text
     if ([string]::IsNullOrWhiteSpace($text)) { throw "$Path in $Repo is empty." }
-    [pscustomobject]@{ Path = $Path; Bytes = $bytes; Text = (ConvertTo-NormalizedText $text) }
+    [pscustomobject]@{ Path = $Path; Bytes = $bytes; Text = $text }
 }
 
 function Test-IsLink {
