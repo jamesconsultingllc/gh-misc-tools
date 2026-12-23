@@ -106,9 +106,10 @@ in its own commit before tagging:
    reads `version.json` from the tagged commit, and `publish-stable` checks
    that the tag equals that version.
 4. Back-merge `main` into `develop` through a pull request. Make the merge on
-   a short branch from the fetched `origin/develop` (never on `main`), keep
-   `develop`'s own `version.json` value, and merge the pull request with a
-   merge commit.
+   a short branch from the fetched `origin/develop` (never on `main`). In
+   `version.json`, keep only `develop`'s own `"version"` value and merge the
+   other fields normally; release step 5 in the shared `AGENTS.md` shows
+   how. Merge the pull request with a merge commit.
 
 The shared `AGENTS.md` (GitFlow Branching) has the full release steps.
 

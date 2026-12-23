@@ -45,7 +45,10 @@ jobs:
           Invoke-Pester -Configuration $config
 
       - name: Run shell tests
-        run: bash tests/gh-misc-tools.test.sh
+        # jq, which the back-merge test needs, is preinstalled on the runner.
+        run: |
+          bash tests/gh-misc-tools.test.sh
+          bash tests/back-merge-version.test.sh
 
   workflow-lint:
     name: Workflow lint

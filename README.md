@@ -85,6 +85,10 @@ pwsh -NoProfile -Command "Invoke-Pester -Path tests -Output Detailed"
 
 # The gh misc-tools dispatcher, with pwsh replaced by a stub (needs Bash)
 bash tests/gh-misc-tools.test.sh
+
+# The version-file back-merge in the shared AGENTS.md, in throwaway
+# repositories (needs Bash, git and jq)
+bash tests/back-merge-version.test.sh
 ```
 
 These are integration tests. An end-to-end run (install the extension, then

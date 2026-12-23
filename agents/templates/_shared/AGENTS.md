@@ -573,10 +573,25 @@ git fetch origin
 git worktree add -b merge/2.0.0-into-develop ../myrepo-merge-2.0.0 origin/develop
 cd ../myrepo-merge-2.0.0 || exit 1
 git merge --no-ff --no-commit origin/main
-#    Keep develop's version file, and stop if it still differs from develop:
+#    In the version file, keep only develop's version value and merge every
+#    other field normally: merge the file again with the version line of
+#    main and of the merge base set to develop's. This needs jq and a JSON
+#    file with a top-level "version" on its own line, such as version.json
+#    or package.json. For another format, or if it stops, do the same by hand.
 if [ -n "$VERSION_FILE" ]; then
-  git checkout origin/develop -- "$VERSION_FILE" || exit 1
-  git diff --cached --quiet origin/develop -- "$VERSION_FILE" || exit 1
+  t=$(mktemp -d) && b=$(git merge-base origin/develop origin/main) &&
+    git show "origin/develop:$VERSION_FILE" > "$t/develop" &&
+    git show "$b:$VERSION_FILE" > "$t/base" &&
+    git show "origin/main:$VERSION_FILE" > "$t/main" &&
+    v=$(jq -er .version "$t/develop") &&
+    L=$(grep -m1 '"version"[[:space:]]*:' "$t/develop") || exit 1
+  for s in base main; do
+    L=$L awk '!d && /"version"[[:space:]]*:/ { print ENVIRON["L"]; d = 1; next } 1' "$t/$s" > "$t/$s.v" &&
+      [ "$(jq -c 'del(.version)' "$t/$s.v")" = "$(jq -c 'del(.version)' "$t/$s")" ] || exit 1
+  done
+  git merge-file -p "$t/develop" "$t/base.v" "$t/main.v" > "$VERSION_FILE" &&
+    [ "$(jq -r .version "$VERSION_FILE")" = "$v" ] && git add -- "$VERSION_FILE" || exit 1
+  rm -rf -- "$t"
 fi
 #    Resolve any other conflicts, then commit the merge:
 git commit -m "Merge 2.0.0 from main into develop"
