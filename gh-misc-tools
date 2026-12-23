@@ -32,7 +32,7 @@ SUBCOMMANDS
       ~/.claude/skills, ~/.agents/skills). A blank -TargetRepoPath is an
       error. Exit codes: 0 installed or up to date, 1 failed (nothing
       changed, unless the error names what it could not put back),
-      2 invalid arguments.
+      2 invalid arguments (a parameter with no value exits with 1).
 
   deploy-all [args...]
       Run deploy-skill for every skill under agents/skills/. All extra

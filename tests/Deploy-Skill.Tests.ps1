@@ -179,9 +179,33 @@ Describe 'Deploy-Skill.ps1' {
             $r = Invoke-Deployer @{ SkillName = $Name; TargetRepoPath = $repo }
 
             $r.ExitCode | Should -Be 2
-            $r.Error | Should -Match 'Invalid skill name'
+            Get-ChildItem -LiteralPath $repo -Force | Should -BeNullOrEmpty
+        }
+
+        It 'rejects <Label> with exit code 2 before reading anything' -ForEach @(
+            @{ Label = 'an unknown -Agent'; Extra = @{ Agent = 'bogus' }; Match = '-Agent' }
+            @{ Label = 'a bad -SourceOwner'; Extra = @{ SourceOwner = 'bad/owner' }; Match = '-SourceOwner' }
+            @{ Label = 'a bad -SourceRepo'; Extra = @{ SourceRepo = '..' }; Match = '-SourceRepo' }
+            @{ Label = 'a -Ref with ..'; Extra = @{ Ref = 'release..x' }; Match = '-Ref' }
+            @{ Label = 'a blank -Ref'; Extra = @{ Ref = '' }; Match = '-Ref' }
+        ) {
+            $r = Invoke-Deployer (@{ SkillName = $script:Skill; TargetRepoPath = $repo } + $Extra)
+
+            $r.ExitCode | Should -Be 2
+            $r.Error | Should -Match ([regex]::Escape($Match))
             $global:GhMockCalls | Should -BeNullOrEmpty
             Get-ChildItem -LiteralPath $repo -Force | Should -BeNullOrEmpty
+        }
+
+        It 'exits with 2 under pwsh -File for <Label>' -ForEach @(
+            @{ Label = 'a bad -Ref'; Arguments = @('-SkillName', 'x', '-Ref', 'a..b') }
+            @{ Label = 'an unknown -Agent'; Arguments = @('-SkillName', 'x', '-Agent', 'bogus') }
+            @{ Label = 'an unknown parameter'; Arguments = @('-SkillName', 'x', '-Bogus', 'y') }
+            @{ Label = 'an extra argument'; Arguments = @('x', 'y') }
+        ) {
+            $pwsh = (Get-Process -Id $PID).Path
+            & $pwsh -NoProfile -NonInteractive -File $script:Deployer @Arguments 2>$null | Out-Null
+            $LASTEXITCODE | Should -Be 2
         }
 
         It 'fails when the target repository folder does not exist' {

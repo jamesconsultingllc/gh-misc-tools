@@ -78,7 +78,9 @@ stops, also during a rollback, if that folder is gone or has become a link.
 
 Exit codes: `0` installed or already up to date, `1` failed (nothing
 changed, unless the error names something it could not put back), `2`
-invalid arguments. `deploy-all` stops at the first skill that fails.
+invalid arguments, with nothing read or written. A parameter given with no
+value is rejected by PowerShell before the install starts, and exits with
+`1`. `deploy-all` stops at the first skill that fails.
 
 ## Available Skills
 

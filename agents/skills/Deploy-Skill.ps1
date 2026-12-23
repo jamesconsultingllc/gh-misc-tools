@@ -75,7 +75,9 @@
       0  Installed, or already up to date.
       1  Failed. Nothing was changed, or every change was rolled back. If
          something could not be rolled back, the error output names it.
-      2  Invalid arguments. Nothing was read or written.
+      2  Invalid arguments. Nothing was read or written. (A parameter given
+         with no value is rejected by PowerShell before the script starts,
+         and exits with 1.)
 #>
 [CmdletBinding()]
 param(
@@ -86,23 +88,28 @@ param(
     [AllowEmptyString()]
     [string]$TargetRepoPath,
 
-    [ValidateSet('copilot', 'claude', 'neutral', 'all')]
     [string]$Agent = 'all',
 
-    [ValidatePattern('^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$')]
     [string]$SourceOwner = 'jamesconsultingllc',
 
-    [ValidatePattern('^(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$')]
     [string]$SourceRepo = 'gh-misc-tools',
 
-    [ValidatePattern('^(?!.*\.\.)(?!.*//)[A-Za-z0-9][A-Za-z0-9._/-]*(?<!/)$')]
-    [string]$Ref = 'main'
+    [string]$Ref = 'main',
+
+    # Collects unknown parameters and extra values, so they exit with code 2
+    # like other invalid arguments.
+    [Parameter(ValueFromRemainingArguments)]
+    [string[]]$UnexpectedArguments
 )
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 
 $SkillNamePattern = '^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$'
+$OwnerPattern = '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$'
+$RepoPattern = '^(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$'
+$RefPattern = '^(?!.*\.\.)(?!.*//)[A-Za-z0-9][A-Za-z0-9._/-]*(?<!/)$'
+$Agents = @('copilot', 'claude', 'neutral', 'all')
 
 function Write-Failure {
     param([string]$Message)
@@ -274,11 +281,21 @@ function Undo-Install {
 
 try {
     # 1. Check the arguments before reading anything.
-    if ($SkillName -notmatch $SkillNamePattern) {
-        Write-Failure ("Invalid skill name '$SkillName'. Pass one folder name from 'gh misc-tools list', " +
-            'such as iterate-pr-review.')
+    $invalid = @(
+        if ($UnexpectedArguments) { "Unknown argument(s): $($UnexpectedArguments -join ' ')." }
+        if ($SkillName -notmatch $SkillNamePattern) {
+            "Invalid skill name '$SkillName'. Pass one folder name from 'gh misc-tools list', such as iterate-pr-review."
+        }
+        if ($Agent -notin $Agents) { "-Agent must be one of: $($Agents -join ', '). Got '$Agent'." }
+        if ($SourceOwner -notmatch $OwnerPattern) { "-SourceOwner '$SourceOwner' is not a GitHub account name." }
+        if ($SourceRepo -notmatch $RepoPattern) { "-SourceRepo '$SourceRepo' is not a repository name." }
+        if ($Ref -notmatch $RefPattern) { "-Ref '$Ref' is not a branch, tag or commit name." }
+    )
+    if ($invalid) {
+        foreach ($m in $invalid) { Write-Failure $m }
         exit 2
     }
+    $Agent = $Agent.ToLowerInvariant()
     $repoInstall = $PSBoundParameters.ContainsKey('TargetRepoPath')
     if ($repoInstall -and [string]::IsNullOrWhiteSpace($TargetRepoPath)) {
         Write-Failure '-TargetRepoPath is blank. Pass a repository folder, or leave the option out for a per-user install.'
