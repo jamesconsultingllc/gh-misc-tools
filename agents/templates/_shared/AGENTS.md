@@ -360,16 +360,44 @@ All code must follow **OWASP WSTG v4.2** and address **OWASP Top 10:2025**.
 
 ## GitFlow Branching
 
-**Always create feature branches from `develop`, never from `main`/`master`.**
+**Start every branch from the latest remote integration branch.** Fetch first, then branch from
+the remote tip (`origin/develop`), never from a stale local copy.
 
-| Branch Type | Create From | Merge To | Pattern |
-|-------------|-------------|----------|---------|
-| `feature/*` | `develop` | `develop` | `feature/descriptive-name` |
-| `bugfix/*` | `develop` | `develop` | `bugfix/descriptive-name` |
-| `release/*` | `develop` | `main`/`master` **+** `develop` | `release/x.y.z` |
-| `hotfix/*` | `main`/`master` | `main`/`master` **+** `develop` | `hotfix/x.y.z` |
+The integration branch is `develop` when the repo has one. A repo without `develop` uses its
+default branch (often `main`) as the integration branch: branch from `origin/main`, open pull
+requests back to it, and skip the back-merge steps below.
+
+| Branch Type | Create From | Merge To (through a pull request) | Pattern |
+|-------------|-------------|-----------------------------------|---------|
+| `feature/*` | `origin/develop` | `develop` | `feature/descriptive-name` |
+| `bugfix/*` | `origin/develop` | `develop` | `bugfix/descriptive-name` |
+| `release/*` | `origin/develop` | `main`/`master` **+** `develop` | `release/x.y.z` |
+| `hotfix/*` | `origin/main` or `origin/master` | `main`/`master` **+** `develop` | `hotfix/x.y.z` |
 
 > `release/*` and `hotfix/*` **must** be merged back into **both** the stable branch and `develop`. Skipping the back-merge silently loses fixes from the next development cycle.
+
+### Start a Branch in Its Own Worktree
+
+Give each task its own worktree, so parallel work (yours or an agent's) never shares a working
+copy:
+
+```bash
+git fetch origin
+git worktree add -b feature/descriptive-name ../myrepo-descriptive-name origin/develop
+cd ../myrepo-descriptive-name
+# No develop branch? Use the default branch instead, for example origin/main.
+```
+
+Remove the worktree after the branch merges: `git worktree remove ../myrepo-descriptive-name`.
+
+### Protected Branches
+
+The stable branch (`main`/`master`) and `develop` are protected. Changes reach them only through
+pull requests that pass the [review gates](#pull-request-review-workflow). Never push to them
+directly.
+
+Merging a release, creating a release tag and publishing are authorized steps. An agent may
+prepare them; a maintainer with permission approves and runs them.
 
 ### Reference Docs
 
@@ -379,54 +407,82 @@ All code must follow **OWASP WSTG v4.2** and address **OWASP Top 10:2025**.
 
 ### Tooling: `git-flow-next`
 
-Use the `git-flow-next` CLI rather than scripting the merges by hand — it enforces the model and runs the master+develop merges + tag in one command.
+Use `git-flow-next` to set up the model and name branches. Do not use `git flow release finish` or
+`git flow hotfix finish` on protected branches: they merge locally and push straight to `main` and
+`develop`, which branch protection rejects. Finish through pull requests instead, as below.
 
 ```bash
 # one-time per repo
-git flow init --preset=classic --main=master --develop=develop --tag=v --defaults
-# (use --main=main if the stable branch is named "main")
+git flow init --preset=classic --main=main --develop=develop --tag=v --defaults
+# (use --main=master if the stable branch is named "master")
 git flow config list   # verify
 ```
 
-### Release Workflow (with `git-flow-next`)
+### Release Workflow (protected branches)
 
 ```bash
-# 1. cut release from develop
-git switch develop && git pull
-git flow release start 2.0.0
+# 1. Cut the release branch from the fetched develop tip, in its own worktree.
+git fetch origin
+git worktree add -b release/2.0.0 ../myrepo-release-2.0.0 origin/develop
+cd ../myrepo-release-2.0.0
+#    If the project has a version file, set the release-candidate version and
+#    commit it on its own (for NBGV: "version": "2.0.0-rc.{height}").
+git add -- version.json
+git commit -m "chore: set version 2.0.0-rc"
 git push -u origin release/2.0.0
-# -> CI publishes RC artifacts (e.g. 2.0.0-rc.N) from this branch
+# -> CI may publish release candidates (for example 2.0.0-rc.N) from this branch
 
-# 2. (project-specific) bump any version file in the repo BEFORE finishing
-#    so the merge commit on master produces a clean, non-prerelease version.
-#    Examples: version.json (NBGV), package.json, pyproject.toml, Cargo.toml.
-#    Commit but DO NOT push to release/* — let `release finish` carry it
-#    straight to master so it never re-triggers the RC publish job with a
-#    stable-shaped version (which usually fails RC-version validation).
+# 2. Open the release pull request into the stable branch. When every gate
+#    passes, merge it with a merge commit (not squash).
+gh pr create --base main --head release/2.0.0 --title "Release 2.0.0"
 
-# 3. finish the release: merges release/2.0.0 -> master, tags v2.0.0,
-#    merges release/2.0.0 -> develop, deletes the branch.
-git flow release finish 2.0.0
-git push origin master develop --follow-tags
-# -> tag push triggers the stable-publish job
+# 3. Bump the version file to the stable version in its OWN commit, and merge
+#    it into the stable branch BEFORE tagging. If CI rejects a stable version
+#    on release/* (the library template does), make this commit on a short
+#    branch from the fetched stable tip after step 2 merges:
+git fetch origin
+git worktree add -b chore/version-2.0.0 ../myrepo-version-2.0.0 origin/main
+cd ../myrepo-version-2.0.0
+#    set "version": "2.0.0" in version.json, then:
+git add -- version.json
+git commit -m "chore: bump version to 2.0.0"
+git push -u origin chore/version-2.0.0
+gh pr create --base main --title "chore: bump version to 2.0.0"
+
+# 4. Authorized maintainer only: tag the merged bump commit on the stable
+#    branch. Check first that origin/main is that commit.
+git fetch origin
+git log -1 --oneline origin/main
+git tag -a v2.0.0 -m "v2.0.0" origin/main
+git push origin v2.0.0
+# -> the tag push triggers the stable-publish job
+
+# 5. Back-merge the stable branch into develop through a pull request, with a
+#    merge commit. Keep develop's own value in the version file.
+gh pr create --base develop --head main --title "Back-merge 2.0.0 into develop"
 ```
 
 ### Hotfix Workflow
 
 ```bash
-git flow hotfix start 2.0.1   # branches from master
-# fix + commit + push
-git flow hotfix finish 2.0.1  # merges to master, tags, merges to develop
-git push origin master develop --follow-tags
+git fetch origin
+git worktree add -b hotfix/2.0.1 ../myrepo-hotfix-2.0.1 origin/main
+cd ../myrepo-hotfix-2.0.1
+# Fix with tests, commit, then bump the version file to 2.0.1 in its own commit.
+git push -u origin hotfix/2.0.1
+gh pr create --base main --title "Hotfix 2.0.1"
+# After it merges: an authorized maintainer tags the merged commit (as in
+# release step 4), then back-merge main into develop through a pull request.
 ```
 
 ### Rules
 
 1. **Never tag from `develop`.** Tags live on `master`/`main` only — they represent shipped versions.
-2. **Never skip the back-merge to `develop`.** Run `git flow release finish` / `git flow hotfix finish` — never just merge to master and walk away.
-3. **Bump the version file before `release finish`** when the project uses a file-driven versioning tool (NBGV, semantic-release, semver in package.json, etc.). The repo's own `AGENTS.md` documents exactly which file and what the bump rule is.
+2. **Never skip the back-merge to `develop`.** Open the back-merge pull request as soon as the release or hotfix merges.
+3. **Bump the version file explicitly, in its own commit, before tagging** when the project uses a file-driven versioning tool (NBGV, semantic-release, semver in package.json, etc.). The tag must point at a commit on the stable branch that already holds the stable version. Do not count on `git flow release finish` to do it; these templates supply no hook that edits version files. The repo's own `AGENTS.md` documents exactly which file and what the bump rule is.
 4. **One release branch at a time.** Don't open `release/2.0.0` and `release/2.1.0` in parallel — finish or abandon the first.
-5. **No squash merges on `release/*` → `master`/`develop`.** GitFlow relies on real merge commits to find the merge bases for the next back-merge.
+5. **No squash merges on `release/*` → `master`/`develop`, or on back-merges.** GitFlow relies on real merge commits to find the merge bases for the next back-merge.
+6. **Never push to a protected branch.** Every change to `main`/`master` or `develop` goes through a pull request.
 
 ---
 

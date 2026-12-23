@@ -86,10 +86,25 @@ Commit `.config/dotnet-tools.json`. Then create `version.json` **alongside your 
 |--------|--------------------------|
 | `develop` | `<next-minor>.0-alpha.{height}` |
 | `release/<X.Y.Z>` | `<X>.<Y>.<Z>-rc.{height}` |
-| `master`/`main` (after release finish) | `<X>.<Y>.<Z>` |
+| `master`/`main` (bump pull request after the release merges) | `<X>.<Y>.<Z>` |
 | `hotfix/<X.Y.Z+1>` | `<X>.<Y>.<Z+1>-rc.{height}` |
 
-`git flow release finish` does the bump-then-tag dance for you, but make sure the bump-commit lands on master *before* the tag (the tag points at the bumped commit; NBGV reads `version.json` from the checked-out commit).
+Nothing bumps the version for you. `git flow release finish` does not edit
+`version.json`, and this template ships no hook that does. Bump it yourself
+in its own commit before tagging:
+
+1. Merge the `release/<X.Y.Z>` pull request into `main`.
+2. Set `"version": "<X>.<Y>.<Z>"` on a short branch from the fetched
+   `origin/main`, commit only `version.json`, and merge it through a pull
+   request. Do not push this change to `release/**`: `publish-rc` fails on a
+   version without `-rc`.
+3. Tag the merged bump commit `v<X>.<Y>.<Z>` (an authorized maintainer). NBGV
+   reads `version.json` from the tagged commit, and `publish-stable` checks
+   that the tag equals that version.
+4. Back-merge `main` into `develop` through a pull request, keeping
+   `develop`'s own `version.json` value.
+
+The shared `AGENTS.md` (GitFlow Branching) has the full release steps.
 
 ### 2. NuGet Trusted Publishing policy
 

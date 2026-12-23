@@ -201,14 +201,25 @@ no longer needed: showing differences is the default.
 
 ## Updating Stack-Specific Rules
 
-Edit the `src/AGENTS.md` in the corresponding template repo directly:
+Change the `src/AGENTS.md` in the corresponding template repo through a pull
+request. Start from the fetched tip of that repo's default branch
+(`template-client` uses `develop`; the others use `main`):
 
 ```powershell
 gh repo clone jamesconsultingllc/template-client
 cd template-client
+git fetch origin
+$base = gh repo view --json defaultBranchRef -q .defaultBranchRef.name
+git switch -c docs/update-client-rules "origin/$base"
 notepad src\AGENTS.md
-git add -A && git commit -m "Update client instructions" && git push
+git add -- src/AGENTS.md
+git commit -m "docs: update client instructions"
+git push -u origin HEAD
+gh pr create --base $base --fill
 ```
+
+Merge it through that repo's normal review gates. Do not push to its default
+branch directly.
 
 ## Updating Repos Already Created from Templates
 
