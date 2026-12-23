@@ -46,9 +46,12 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
+# Every job starts read-only. Only the two signing jobs get an OIDC token
+# (id-token: write), inside the protected `release` environment. Only the
+# github-release job can write repository contents, and it runs no repository
+# code. No checkout keeps the token in .git/config.
 permissions:
   contents: read
-  pull-requests: read
 
 env:
   # --- TEMPLATE: fill these in for your repo --------------------------------
@@ -77,19 +80,19 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: read
     env:
-      # Sonar runs only on pushes from this repo (not fork PRs) where SONAR_TOKEN
-      # is available. Forked PRs can't access secrets, so SONAR_TOKEN would be
-      # empty and the begin step would fail. Gating on this env (not directly on
-      # secrets, which can't appear in `if:`) skips Sonar cleanly for forks.
-      SONAR_TOKEN_SET: ${{ secrets.SONAR_TOKEN != '' && 'true' || 'false' }}
+      # Sonar runs only on pushes to this repository's branches, and only when
+      # the project key and token are set. Pull requests, tags and manual runs
+      # get no Sonar token, so code from a pull request never runs next to it.
+      # The token itself is passed only to the two Sonar steps.
+      RUN_SONAR: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && vars.SONAR_PROJECT_KEY != '' && secrets.SONAR_TOKEN != '' }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           fetch-depth: 0  # NBGV + Sonar both need full history
+          persist-credentials: false
 
       - name: Setup .NET
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
@@ -101,7 +104,7 @@ jobs:
             9.0.x
 
       - name: Setup Java (Sonar scanner requires JRE)
-        if: ${{ vars.SONAR_PROJECT_KEY != '' && env.SONAR_TOKEN_SET == 'true' }}
+        if: env.RUN_SONAR == 'true'
         uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
         with:
           distribution: temurin
@@ -111,17 +114,19 @@ jobs:
         run: dotnet restore "$SOLUTION"
 
       - name: Install Sonar scanner
-        if: ${{ vars.SONAR_PROJECT_KEY != '' && env.SONAR_TOKEN_SET == 'true' }}
+        if: env.RUN_SONAR == 'true'
         run: dotnet tool install --global dotnet-sonarscanner
 
       - name: Begin Sonar analysis
-        if: ${{ vars.SONAR_PROJECT_KEY != '' && env.SONAR_TOKEN_SET == 'true' }}
+        if: env.RUN_SONAR == 'true'
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+          SONAR_ORG: ${{ vars.SONAR_ORG }}
         run: |
           dotnet sonarscanner begin \
-            /k:"${{ vars.SONAR_PROJECT_KEY }}" \
-            /o:"${{ vars.SONAR_ORG }}" \
+            /k:"$SONAR_PROJECT_KEY" \
+            /o:"$SONAR_ORG" \
             /d:sonar.host.url="https://sonarcloud.io" \
             /d:sonar.token="$SONAR_TOKEN" \
             /d:sonar.cs.opencover.reportsPaths="**/coverage.opencover.xml" \
@@ -140,7 +145,7 @@ jobs:
             -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Format=opencover
 
       - name: End Sonar analysis
-        if: ${{ vars.SONAR_PROJECT_KEY != '' && env.SONAR_TOKEN_SET == 'true' }}
+        if: env.RUN_SONAR == 'true'
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: dotnet sonarscanner end /d:sonar.token="$SONAR_TOKEN"
@@ -153,7 +158,7 @@ jobs:
             --configuration Release \
             --no-build \
             --output ./artifacts \
-            -p:VersionSuffix="ci.${{ github.run_number }}"
+            -p:VersionSuffix="ci.$GITHUB_RUN_NUMBER"
 
       - name: Upload nupkg artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -189,7 +194,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          fetch-depth: 0
+          fetch-depth: 0  # all branches and tags; the stable job checks ancestry
+          persist-credentials: false
 
       - name: Setup .NET
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
@@ -219,7 +225,7 @@ jobs:
           echo "Publishing $VERSION (rc) from $PACKAGE_PROJECT"
 
       - name: Restore
-        run: dotnet restore $env:SOLUTION
+        run: dotnet restore "$env:SOLUTION"
 
       - name: Build
         env:
@@ -230,7 +236,7 @@ jobs:
         # would ship assemblies stamped with the project default (1.0.0.0) inside
         # a correctly-versioned nupkg — exactly the mismatch that breaks
         # AssemblyInformationalVersion checks and binding redirects downstream.
-        run: dotnet build $env:SOLUTION --configuration Release --no-restore -p:Version="$env:VERSION"
+        run: dotnet build "$env:SOLUTION" --configuration Release --no-restore -p:Version="$env:VERSION"
 
       - name: Pack
         shell: bash
@@ -263,21 +269,29 @@ jobs:
 
       - name: Install dotnet sign
         shell: pwsh
-        run: dotnet tool install --global sign --version ${{ vars.SIGN_TOOL_VERSION || '0.9.1-beta.24469.1' }}
+        env:
+          SIGN_TOOL_VERSION: ${{ vars.SIGN_TOOL_VERSION || '0.9.1-beta.24469.1' }}
+        run: dotnet tool install --global sign --version "$env:SIGN_TOOL_VERSION"
 
       - name: Sign nupkg(s)
         shell: pwsh
+        env:
+          TRUSTED_SIGNING_ENDPOINT: ${{ vars.TRUSTED_SIGNING_ENDPOINT }}
+          TRUSTED_SIGNING_ACCOUNT: ${{ vars.TRUSTED_SIGNING_ACCOUNT }}
+          TRUSTED_SIGNING_PROFILE: ${{ vars.TRUSTED_SIGNING_PROFILE }}
         run: |
           sign code trusted-signing `
-            --trusted-signing-endpoint "${{ vars.TRUSTED_SIGNING_ENDPOINT }}" `
-            --trusted-signing-account "${{ vars.TRUSTED_SIGNING_ACCOUNT }}" `
-            --trusted-signing-certificate-profile "${{ vars.TRUSTED_SIGNING_PROFILE }}" `
+            --trusted-signing-endpoint "$env:TRUSTED_SIGNING_ENDPOINT" `
+            --trusted-signing-account "$env:TRUSTED_SIGNING_ACCOUNT" `
+            --trusted-signing-certificate-profile "$env:TRUSTED_SIGNING_PROFILE" `
             --base-directory "$(Get-Location)\artifacts" `
             "*.nupkg"
 
       - name: Extract signing leaf cert
         id: extract-cert
         shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
           Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -294,7 +308,7 @@ jobs:
           $cms = New-Object System.Security.Cryptography.Pkcs.SignedCms
           $cms.Decode($sigBytes)
           $leaf = $cms.SignerInfos[0].Certificate
-          $ver = '${{ steps.version.outputs.version }}'
+          $ver = $env:VERSION
           $cerPath = ".\artifacts\signing-cert-$ver.cer"
           [System.IO.File]::WriteAllBytes($cerPath, $leaf.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
           $fp = $leaf.GetCertHashString('SHA256')
@@ -352,6 +366,8 @@ jobs:
       - name: Push to nuget.org
         id: push
         shell: bash
+        env:
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
         run: |
           set -euo pipefail
           # `dotnet nuget push` does not expand globs and bash does not
@@ -366,7 +382,7 @@ jobs:
           fi
           for pkg in "${NUPKGS[@]}"; do
             dotnet nuget push "$pkg" \
-              --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" \
+              --api-key "$NUGET_API_KEY" \
               --source https://api.nuget.org/v3/index.json \
               --skip-duplicate
           done
@@ -419,14 +435,18 @@ jobs:
     environment: release
 
     permissions:
-      id-token: write
-      contents: write  # Required by softprops/action-gh-release. RC job does not get this.
+      id-token: write   # Required for OIDC (azure/login + NuGet/login)
+      contents: read    # The GitHub Release is created by the github-release job.
+
+    outputs:
+      version: ${{ steps.version.outputs.version }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          fetch-depth: 0
+          fetch-depth: 0  # all branches and tags; the stable job checks ancestry
+          persist-credentials: false
 
       - name: Setup .NET
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
@@ -461,10 +481,12 @@ jobs:
           fi
 
           # Tag commit must be on $STABLE_BRANCH so we cannot ship an untested SHA.
-          # checkout uses fetch-depth: 0, so the full history is already present;
-          # this fetch just refreshes the remote ref. Avoid invalid '--depth=0' —
-          # git rejects it, so any fallback would always run twice.
-          git fetch origin "$STABLE_BRANCH" >/dev/null 2>&1 || git fetch origin "$STABLE_BRANCH"
+          # checkout (fetch-depth: 0) already fetched every branch, and it keeps
+          # no token, so there is no second fetch here.
+          if ! git rev-parse --verify --quiet "refs/remotes/origin/$STABLE_BRANCH" >/dev/null; then
+            echo "::error::origin/$STABLE_BRANCH was not fetched. Check STABLE_BRANCH."
+            exit 1
+          fi
           if ! git merge-base --is-ancestor "$GITHUB_SHA" "origin/$STABLE_BRANCH"; then
             echo "::error::Tag ${GITHUB_REF#refs/tags/} points at $GITHUB_SHA which is not on origin/$STABLE_BRANCH. Stable tags must be cut from $STABLE_BRANCH."
             exit 1
@@ -474,7 +496,7 @@ jobs:
           echo "Publishing $TAG_VERSION (stable) from $PACKAGE_PROJECT"
 
       - name: Restore
-        run: dotnet restore $env:SOLUTION
+        run: dotnet restore "$env:SOLUTION"
 
       - name: Build
         env:
@@ -484,7 +506,7 @@ jobs:
         # binaries packed via --no-build below match the nupkg metadata.
         # Without this, a local-tool-only NBGV setup would ship assemblies
         # tagged 1.0.0.0 inside a v<X.Y.Z>.nupkg.
-        run: dotnet build $env:SOLUTION --configuration Release --no-restore -p:Version="$env:VERSION"
+        run: dotnet build "$env:SOLUTION" --configuration Release --no-restore -p:Version="$env:VERSION"
 
       - name: Pack
         shell: bash
@@ -511,21 +533,29 @@ jobs:
 
       - name: Install dotnet sign
         shell: pwsh
-        run: dotnet tool install --global sign --version ${{ vars.SIGN_TOOL_VERSION || '0.9.1-beta.24469.1' }}
+        env:
+          SIGN_TOOL_VERSION: ${{ vars.SIGN_TOOL_VERSION || '0.9.1-beta.24469.1' }}
+        run: dotnet tool install --global sign --version "$env:SIGN_TOOL_VERSION"
 
       - name: Sign nupkg(s)
         shell: pwsh
+        env:
+          TRUSTED_SIGNING_ENDPOINT: ${{ vars.TRUSTED_SIGNING_ENDPOINT }}
+          TRUSTED_SIGNING_ACCOUNT: ${{ vars.TRUSTED_SIGNING_ACCOUNT }}
+          TRUSTED_SIGNING_PROFILE: ${{ vars.TRUSTED_SIGNING_PROFILE }}
         run: |
           sign code trusted-signing `
-            --trusted-signing-endpoint "${{ vars.TRUSTED_SIGNING_ENDPOINT }}" `
-            --trusted-signing-account "${{ vars.TRUSTED_SIGNING_ACCOUNT }}" `
-            --trusted-signing-certificate-profile "${{ vars.TRUSTED_SIGNING_PROFILE }}" `
+            --trusted-signing-endpoint "$env:TRUSTED_SIGNING_ENDPOINT" `
+            --trusted-signing-account "$env:TRUSTED_SIGNING_ACCOUNT" `
+            --trusted-signing-certificate-profile "$env:TRUSTED_SIGNING_PROFILE" `
             --base-directory "$(Get-Location)\artifacts" `
             "*.nupkg"
 
       - name: Extract signing leaf cert
         id: extract-cert
         shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
           Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -542,7 +572,7 @@ jobs:
           $cms = New-Object System.Security.Cryptography.Pkcs.SignedCms
           $cms.Decode($sigBytes)
           $leaf = $cms.SignerInfos[0].Certificate
-          $ver = '${{ steps.version.outputs.version }}'
+          $ver = $env:VERSION
           $cerPath = ".\artifacts\signing-cert-$ver.cer"
           [System.IO.File]::WriteAllBytes($cerPath, $leaf.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
           $fp = $leaf.GetCertHashString('SHA256')
@@ -596,6 +626,8 @@ jobs:
       - name: Push to nuget.org
         id: push
         shell: bash
+        env:
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
         run: |
           set -euo pipefail
           mapfile -t NUPKGS < <(compgen -G "./artifacts/*.nupkg" || true)
@@ -605,7 +637,7 @@ jobs:
           fi
           for pkg in "${NUPKGS[@]}"; do
             dotnet nuget push "$pkg" \
-              --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" \
+              --api-key "$NUGET_API_KEY" \
               --source https://api.nuget.org/v3/index.json \
               --skip-duplicate
           done
@@ -647,11 +679,37 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+  # ─────────────────────────────────────────────────────────────────────────
+  # GitHub Release — the only job with write access to repository contents.
+  # It checks out nothing and runs no repository code: it downloads the
+  # signed packages and certificate that publish-stable uploaded.
+  # ─────────────────────────────────────────────────────────────────────────
+  github-release:
+    name: Create GitHub Release
+    needs: publish-stable
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # Create the release and upload its files.
+
+    steps:
+      - name: Download signed packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: published-${{ needs.publish-stable.outputs.version }}
+          path: ./artifacts
+
+      - name: Download signing certificate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signing-cert-${{ needs.publish-stable.outputs.version }}
+          path: ./artifacts
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          tag_name: v${{ steps.version.outputs.version }}
+          tag_name: v${{ needs.publish-stable.outputs.version }}
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
             ./artifacts/*.nupkg
             ./artifacts/signing-cert-*.cer

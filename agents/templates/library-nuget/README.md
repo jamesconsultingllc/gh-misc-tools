@@ -21,6 +21,17 @@ A single consolidated GitHub Actions workflow for **.NET class libraries** that 
 
 NuGet Trusted Publishing matches the **exact workflow filename**, so one file owns build, RC publish, and stable publish.
 
+### Permissions and secrets
+
+Every job starts read-only. No checkout keeps the token in `.git/config` (`persist-credentials: false`). Values reach scripts through quoted environment variables, never pasted into the script text.
+
+| Job | Runs when | Permissions | Secrets it can use |
+|-----|-----------|-------------|--------------------|
+| `build-test` | Every push, pull request and manual run | `contents: read` | `SONAR_TOKEN`, only on pushes to this repo's branches, only in the two Sonar steps |
+| `publish-rc` | Push to `release/**` | `contents: read`, `id-token: write`, in the `release` environment | Azure IDs and `NUGET_USER`. The short-lived NuGet key from OIDC goes to the push step as an environment variable |
+| `publish-stable` | Tag `v*` | Same as `publish-rc` | Same as `publish-rc` |
+| `github-release` | After `publish-stable` succeeds | `contents: write` only. It checks out nothing and runs no repository code | None. It downloads the signed package and certificate artifacts |
+
 ---
 
 ## Trigger model (GitFlow Pattern B)
@@ -176,7 +187,7 @@ Recommended: also enable **Required reviewers** to gate publishes (applies to bo
 
 | Name | Description |
 |------|-------------|
-| `SONAR_PROJECT_KEY` _(repo var)_ | If set, CI runs SonarCloud analysis |
+| `SONAR_PROJECT_KEY` _(repo var)_ | If set, CI runs SonarCloud analysis on pushes to this repo's branches. Pull requests, tags and manual runs skip Sonar and never get the token |
 | `SONAR_ORG` _(repo var)_ | SonarCloud org slug |
 | `SONAR_TOKEN` _(repo secret)_ | SonarCloud token |
 
@@ -275,6 +286,7 @@ No more unzipping `.nupkg`s and parsing `.signature.p7s` by hand.
 | **Push to nuget.org** fails: package signed with a certificate that is not registered | Trusted Signing leaf rotated | Download this run's `signing-cert-<version>` artifact (uploaded before the push), register it at <https://www.nuget.org/account/Certificates>, then re-run the failed job |
 | Push succeeded, but nuget.org later shows the package as failed validation | Problem found during nuget.org's validation after upload | Follow the error under **Manage packages** on nuget.org; use **Contact support** on the package page if it is unclear |
 | **Verify package signatures** fails | Package unsigned, or signature or timestamp invalid | Check the **Sign nupkg(s)** step output; nothing was pushed |
+| **Create GitHub Release** fails with `403` | The organization or repository limits the workflow token to read | Allow the `github-release` job to write contents, or create the release by hand from the `published-<version>` artifact. The package is already on nuget.org |
 | Push fails with `409 Conflict` | Re-running same version | `--skip-duplicate` is already set; bump `version.json` and retag |
 | Policy stuck "temporarily active" | Private repo, no successful publish yet | Publish within 7 days of policy creation |
 | `Node.js 20 actions are deprecated` warning | Old runner default | Already mitigated via `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24` env var; will become redundant once all referenced actions are Node24-native |

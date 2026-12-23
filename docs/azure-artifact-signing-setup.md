@@ -64,7 +64,9 @@ ADO → **Project settings** → **Service connections** → **New service conne
 - Subscription: the one containing your Code Signing Account.
 - Resource group: optional but recommended (scopes the SP tighter).
 - Name: e.g. `myorg-azure-signing`.
-- Grant access permission to all pipelines: ✅ (or scope per-pipeline).
+- Grant access permission to all pipelines: **off**. Authorize only the pipeline that signs: open the
+  connection's **Security** page and add that pipeline under **Pipeline permissions**. Then add a
+  **Branch control** check under **Approvals and checks** so only your release branches can use it.
 
 ADO auto-creates an Entra **app registration** in your tenant and federates it to ADO via OIDC.
 
@@ -202,14 +204,19 @@ For repos that build on GHA instead of ADO, the same flow uses the [`azure/trust
 
 ```yaml
 permissions:
-  id-token: write
   contents: read
 
 jobs:
   sign:
     runs-on: windows-latest
+    environment: release      # protected: its deployment rules decide which refs can sign
+    permissions:
+      id-token: write         # only the signing job gets an OIDC token
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       # ... build + pack ...
       - uses: azure/login@v2
         with:
@@ -229,7 +236,10 @@ jobs:
           timestamp-digest: SHA256
 ```
 
-The "secrets" here are just identifiers (not credentials) — auth is OIDC. Federate the GH `repo:owner/name:ref:...` subject on the same Entra app.
+The "secrets" here are just identifiers (not credentials) — auth is OIDC. On the same Entra app,
+federate the environment subject `repo:OWNER/REPO:environment:release`, and protect that environment
+with deployment branch and tag rules. Do not federate a branch subject (`repo:OWNER/REPO:ref:...`):
+any workflow that runs on that branch could then sign.
 
 ---
 
