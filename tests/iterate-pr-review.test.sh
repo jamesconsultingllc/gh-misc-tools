@@ -62,6 +62,18 @@ check "approval verdict, no comments" CLEAR
 REVIEWS="[$(review $HEAD_SHA 0 'Copilot reviewed 3 out of 3 changed files in this pull request and generated no comments.')]"
 check "older summary without a verdict, no comments" CLEAR
 
+REVIEWS="[$(review $HEAD_SHA 0 'Copilot reviewed 2 out of 2 changed files in this pull request and generated no new comments.')]"
+check "older summary, no new comments" CLEAR
+
+REVIEWS="[$(review $HEAD_SHA 0 'Copilot encountered an error and was unable to review this pull request. You can try again by re-requesting a review.')]"
+check "review failed with an error" BLOCKED
+
+REVIEWS="[$(review $HEAD_SHA 0 "Copilot wasn't able to review any files in this pull request.")]"
+check "review could not read any file" BLOCKED
+
+REVIEWS="[$(review $HEAD_SHA 0 '')]"
+check "empty summary" BLOCKED
+
 REVIEWS="[$(review $HEAD_SHA 0 "$(summary '🔵 Needs a closer look')")]"
 check "needs a closer look, no inline comment" BLOCKED
 

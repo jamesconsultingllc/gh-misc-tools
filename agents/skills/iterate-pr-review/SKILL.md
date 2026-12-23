@@ -40,9 +40,10 @@ prints `CLEAR`. That needs all of these, read fresh after your last push:
 1. A **completed** Copilot review (state `COMMENTED`, `APPROVED` or
    `CHANGES_REQUESTED`; not `PENDING`, not `DISMISSED`) whose reviewed
    commit (`commit.oid`) equals the PR's current head (`headRefOid`).
-2. That review left **zero inline comments**, and its summary does not ask
-   for changes: when the summary ends with a verdict, the verdict is
-   "Approval recommended".
+2. That review left **zero inline comments**, and its summary says it is
+   clean: a verdict of "Approval recommended", or, in an older summary
+   without a verdict, "generated no comments". A review that failed or could
+   not run does not count.
 3. A fully paginated `reviewThreads` read returns **zero** threads with
    `isResolved == false`.
 
@@ -377,8 +378,9 @@ For every thread:
 Read the summary of the latest Copilot review too. When it ends with a
 verdict other than "Approval recommended", treat what it names like a
 comment, even when it left no inline comment: fix it, or reply on the pull
-request with the reason. Step 9 does not clear the PR until a review of the
-head recommends approval.
+request with the reason. If the review failed to run, request it again
+(Step 2). Step 9 does not clear the PR until a review of the head says it
+is clean.
 
 ```bash
 if r=$(gh pr view "$PR" --repo "$OWNER/$REPO" --json reviews); then
@@ -580,8 +582,8 @@ request and produce duplicate notifications.
 
 Return to Step 2 with a fresh baseline timestamp after every push, and
 after a round with justifications only: Copilot then reviews the same head
-again, because Step 9 needs a review with no comments and no request for
-changes. When a
+again, because Step 9 needs a review with no comments and a clean summary.
+When a
 round ends with no new comments, run this check. It reads every page of
 reviews and threads, and it rereads the head at the end. It prints `CLEAR`
 only when every condition in [When to Use](#when-to-use) holds. Anything
@@ -627,15 +629,15 @@ check_clearance() {
   n=$(echo "$latest" | jq '.comments.totalCount')
   [ "$n" -eq 0 ] || { echo "BLOCKED: the Copilot review of $head left $n comment(s)"; return 1; }
   # Newer Copilot reviews end their summary with a verdict heading, sometimes
-  # for a finding with no inline comment. When there is one, only an
-  # approval counts.
+  # for a finding with no inline comment: only "Approval recommended" counts.
+  # Older summaries have no verdict: only "generated no comments" counts.
+  # Anything else, such as a review that failed to run, does not count.
   verdict=$(echo "$latest" | jq -r '.body // "" | if contains("ccr-overview") then
-      (if test("(^|\n)#+ [^\n]*Approval recommended") then "approve" else "other" end) else "none" end') \
+      (if test("(^|\n)#+ [^\n]*Approval recommended") then "approve" else "other" end)
+    elif test("generated no (new )?comments") then "approve" else "other" end') \
     || { echo "BLOCKED: cannot read the review summary"; return 1; }
-  case "$verdict" in
-    approve | none) ;;
-    *) echo "BLOCKED: the summary of the Copilot review of $head does not recommend approval. Address what it says (Step 4)."; return 1 ;;
-  esac
+  [ "$verdict" = approve ] || {
+    echo "BLOCKED: the summary of the Copilot review of $head does not recommend approval. Address what it says (Step 4), or request the review again if it failed (Step 2)."; return 1; }
   # Unresolved threads, across every page.
   cursor=""
   while : ; do
@@ -664,7 +666,7 @@ check_clearance() {
   now=$(gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid -q .headRefOid) \
     || { echo "BLOCKED: cannot reread the PR head"; return 1; }
   [ "$now" = "$head" ] || { echo "BLOCKED: head moved from $head to $now; review again"; return 1; }
-  echo "CLEAR: Copilot reviewed $head with no new comments and no request for changes, and no thread is unresolved."
+  echo "CLEAR: Copilot reviewed $head with no new comments and a clean summary, and no thread is unresolved."
 }
 check_clearance
 ```
