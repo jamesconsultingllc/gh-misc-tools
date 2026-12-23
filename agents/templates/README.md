@@ -100,22 +100,52 @@ The agent will auto-detect the stack, pull the latest template from GitHub,
 compare section-by-section against any existing AGENTS.md, and show you a merge
 plan before making changes. Repo-specific customizations are always preserved.
 
-### Option B: PowerShell Script (fresh install / overwrite)
+### Option B: PowerShell script (fresh install, or replace with backups)
 
-For repos with no existing AGENTS.md, or when you want a clean reset:
+For repos with no agent instruction files yet, or when you want the template
+version of each file:
 
 ```powershell
 cd agents\templates
+
+# See the plan and any differences first. Nothing is written.
+.\Add-AgentInstructions.ps1 -TargetRepo C:\repos\my-app -Template client -WhatIf
+
 .\Add-AgentInstructions.ps1 -TargetRepo C:\repos\my-app -Template client
 .\Add-AgentInstructions.ps1 -TargetRepo C:\repos\my-api -Template server
 .\Add-AgentInstructions.ps1 -TargetRepo C:\repos\my-lib -Template library
 
-# Overwrite existing files
-.\Add-AgentInstructions.ps1 -TargetRepo C:\repos\my-app -Template client -Force
+# Pin the source to a commit you reviewed
+.\Add-AgentInstructions.ps1 -TargetRepo C:\repos\my-app -Template client -Ref <commit-sha>
+
+# Replace files that differ. Each one is backed up first.
+.\Add-AgentInstructions.ps1 -TargetRepo C:\repos\my-app -Template client -Replace
 ```
 
-The script downloads files directly from the template repos on GitHub via `gh api`.
-No local template copies needed — clone `jamesconsultingllc/gh-misc-tools` and run the script from `agents/templates/`. (The `gh misc-tools` extension exposes skill deployment commands, not these PowerShell template scripts, so cloning is the right path for this flow.)
+What the script does:
+
+1. Resolves one commit of `template-<Template>` (the default branch, or
+   `-Ref`) and prints it.
+2. Downloads four files from that commit with `gh api`: `AGENTS.md`,
+   `src/AGENTS.md`, `CLAUDE.md` and `.github/copilot-instructions.md`.
+   If any download fails, or a file is empty, it stops. Nothing is written.
+3. Checks each destination. It refuses links, and folders where a file
+   should be.
+4. Creates missing files and leaves matching files alone. If a file exists
+   and differs, it shows the differences and stops without writing anything
+   (exit code 2). Rerun with `-Replace` (alias `-Force`) to replace those
+   files. Each one is first copied to `<name>.bak-<UTC time>`.
+5. If a write fails, it undoes the files it already wrote (exit code 1).
+6. Reports only what it actually created or replaced.
+
+The script does not merge sections and does not copy `tests/` instruction
+files. Use the skill (Option A) to merge.
+
+Clone `jamesconsultingllc/gh-misc-tools` and run the script from
+`agents/templates/`. The `gh misc-tools` extension only deploys skills. It
+does not run these template scripts. The script needs the GitHub CLI (`gh`)
+with read access to the template repository. Git is used to show
+differences.
 
 ## Updating Shared Rules
 
@@ -150,13 +180,13 @@ git add -A && git commit -m "Update client instructions" && git push
 Template repos are snapshots — downstream repos don't auto-update.
 
 - **With the skill** (preserves local changes): Ask the agent to "apply agent instructions"
-- **With the script** (clean overwrite): `.\Add-AgentInstructions.ps1 -TargetRepo ... -Template ... -Force`
+- **With the script** (replaces whole files, with backups): `.\Add-AgentInstructions.ps1 -TargetRepo ... -Template ... -Replace`. Run it with `-WhatIf` first to see the differences.
 
 ## Scripts & Skills
 
 | Item | Purpose |
 |------|---------|
-| `Add-AgentInstructions.ps1` | Download template files from GitHub into a target repo |
+| `Add-AgentInstructions.ps1` | Install the four agent instruction files from one commit of a template repo into a target repo |
 | `Sync-SharedAgents.ps1` | Push `_shared/AGENTS.md` to all 3 template repos via GitHub API |
 | `gh-misc-tools` | gh CLI extension entry point (`gh misc-tools deploy-skill <name>`) — install via `gh extension install jamesconsultingllc/gh-misc-tools` |
 | `Deploy-Skill.ps1` | Underlying skill deployer (invoked by the gh extension; can also be run directly from a checkout) |

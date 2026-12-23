@@ -1,0 +1,204 @@
+BeforeAll {
+    . (Join-Path $PSScriptRoot 'TestHelpers.ps1')
+    $script:Installer = Join-Path $PSScriptRoot '..' 'agents' 'templates' 'Add-AgentInstructions.ps1'
+    $script:Owner = 'jamesconsultingllc'
+    $script:Commit = 'a' * 40
+    $script:DefaultFiles = [ordered]@{
+        'AGENTS.md'                       = "# Shared rules`n`nUse tests.`n"
+        'src/AGENTS.md'                   = "# Stack rules`n`nUse the stack.`n"
+        'CLAUDE.md'                       = "Read and follow AGENTS.md at the repository root.`n"
+        '.github/copilot-instructions.md' = "Read and follow AGENTS.md at the repository root.`n"
+    }
+
+    function Set-TemplateRoute {
+        param([string]$Template = 'client', [string]$Ref = 'develop', $Files = $script:DefaultFiles)
+        $repo = "repos/$script:Owner/template-$Template"
+        Set-GhRoute "GET $repo" (New-GhResult -Json @{ default_branch = 'develop' })
+        Set-GhRoute "GET $repo/commits/$Ref" (New-GhResult -Json @{ sha = $script:Commit })
+        foreach ($path in $Files.Keys) {
+            Set-GhRoute "GET $repo/contents/$($path)?ref=$script:Commit" (New-GhResult -Json (New-GhContent -Path $path -Text $Files[$path]))
+        }
+    }
+
+    function New-Target {
+        $path = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $path | Out-Null
+        return $path
+    }
+
+    function Write-TargetFile {
+        param([string]$Root, [string]$RelativePath, [string]$Text)
+        $full = Join-Path $Root $RelativePath
+        New-Item -ItemType Directory -Path (Split-Path -Parent $full) -Force | Out-Null
+        [IO.File]::WriteAllText($full, $Text)
+    }
+
+    function Invoke-Installer {
+        param([hashtable]$Parameters)
+        Invoke-ScriptUnderTest -Path $script:Installer -Parameters $Parameters
+    }
+}
+
+Describe 'Add-AgentInstructions.ps1' {
+    BeforeEach {
+        Initialize-GhMock
+        Mock gh { Invoke-GhMock -Arguments $args }
+        $target = New-Target
+    }
+
+    Context 'installer choices' {
+        It 'installs all four files from template-<Template> at one commit' -ForEach @(
+            @{ Template = 'client' }, @{ Template = 'server' }, @{ Template = 'library' }
+        ) {
+            Set-TemplateRoute -Template $Template
+            $r = Invoke-Installer @{ TargetRepo = $target; Template = $Template }
+
+            $r.ExitCode | Should -Be 0
+            foreach ($path in $script:DefaultFiles.Keys) {
+                [IO.File]::ReadAllText((Join-Path $target $path)) | Should -BeExactly $script:DefaultFiles[$path]
+                $r.Output | Should -Match ([regex]::Escape("Created:   $path"))
+            }
+            $contentCalls = @($global:GhMockCalls | Where-Object Path -like '*/contents/*')
+            $contentCalls.Count | Should -Be 4
+            $contentCalls | ForEach-Object { $_.Path | Should -BeLike "repos/$script:Owner/template-$Template/*?ref=$script:Commit" }
+            $global:GhMockCalls | ForEach-Object { $_.Method | Should -Be 'GET' }
+        }
+
+        It 'uses -Ref without looking up the default branch' {
+            Set-TemplateRoute -Ref 'v1.2.3'
+            $r = Invoke-Installer @{ TargetRepo = $target; Template = 'client'; Ref = 'v1.2.3' }
+
+            $r.ExitCode | Should -Be 0
+            $global:GhMockCalls.Key | Should -Not -Contain "GET repos/$script:Owner/template-client"
+            $r.Output | Should -Match "at $script:Commit \(v1\.2\.3\)"
+        }
+    }
+
+    Context 'source problems' {
+        It 'writes nothing when a source file is missing' {
+            Set-TemplateRoute
+            Set-GhRoute "GET repos/$script:Owner/template-client/contents/CLAUDE.md?ref=$script:Commit" (New-GhError 404 'Not Found')
+            $r = Invoke-Installer @{ TargetRepo = $target; Template = 'client' }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match 'CLAUDE\.md'
+            $r.Error | Should -Match 'Nothing was written'
+            Get-ChildItem -LiteralPath $target -Force | Should -BeNullOrEmpty
+        }
+
+        It 'writes nothing when a read fails' {
+            Set-TemplateRoute
+            Set-GhRoute "GET repos/$script:Owner/template-client/commits/develop" (New-GhError 403 'Forbidden')
+            $r = Invoke-Installer @{ TargetRepo = $target; Template = 'client' }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match 'HTTP 403'
+            Get-ChildItem -LiteralPath $target -Force | Should -BeNullOrEmpty
+        }
+
+        It 'writes nothing when a source file is empty' {
+            $files = [ordered]@{} + $script:DefaultFiles
+            $files['src/AGENTS.md'] = "  `n"
+            Set-TemplateRoute -Files $files
+            $r = Invoke-Installer @{ TargetRepo = $target; Template = 'client' }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match 'src/AGENTS\.md .*empty'
+            Get-ChildItem -LiteralPath $target -Force | Should -BeNullOrEmpty
+        }
+
+        It 'fails before calling GitHub when the target folder does not exist' {
+            $r = Invoke-Installer @{ TargetRepo = (Join-Path $TestDrive 'missing'); Template = 'client' }
+
+            $r.ExitCode | Should -Be 1
+            $global:GhMockCalls.Count | Should -Be 0
+        }
+    }
+
+    Context 'existing files' {
+        BeforeEach { Set-TemplateRoute }
+
+        It 'stops and writes nothing when an existing file differs and -Replace is not given' {
+            Write-TargetFile $target 'CLAUDE.md' "Local pointer`n"
+            $before = Get-TreeSnapshot $target
+            $r = Invoke-Installer @{ TargetRepo = $target; Template = 'client' }
+
+            $r.ExitCode | Should -Be 2
+            $r.Output | Should -Match 'differs\s+CLAUDE\.md'
+            $r.Output | Should -Match '-Local pointer'
+            $r.Error | Should -Match 'rerun with -Replace'
+            Get-TreeSnapshot $target | Should -Be $before
+        }
+
+        It 'replaces the file and keeps a backup with -<Switch>' -ForEach @(@{ Switch = 'Replace' }, @{ Switch = 'Force' }) {
+            Write-TargetFile $target 'CLAUDE.md' "Local pointer`n"
+            $r = Invoke-Installer @{ TargetRepo = $target; Template = 'client'; $Switch = $true }
+
+            $r.ExitCode | Should -Be 0
+            [IO.File]::ReadAllText((Join-Path $target 'CLAUDE.md')) | Should -BeExactly $script:DefaultFiles['CLAUDE.md']
+            $backup = @(Get-ChildItem -LiteralPath $target -Filter 'CLAUDE.md.bak-*')
+            $backup.Count | Should -Be 1
+            [IO.File]::ReadAllText($backup[0].FullName) | Should -BeExactly "Local pointer`n"
+            $r.Output | Should -Match 'Replaced:\s+CLAUDE\.md \(backup: CLAUDE\.md\.bak-'
+        }
+
+        It 'treats a change in letter case only as a difference' {
+            Write-TargetFile $target 'CLAUDE.md' $script:DefaultFiles['CLAUDE.md'].ToUpperInvariant()
+            $before = Get-TreeSnapshot $target
+            $r = Invoke-Installer @{ TargetRepo = $target; Template = 'client' }
+
+            $r.ExitCode | Should -Be 2
+            $r.Output | Should -Match 'differs\s+CLAUDE\.md'
+            Get-TreeSnapshot $target | Should -Be $before
+        }
+
+        It 'reports no change when every file already matches, even with CRLF line endings' {
+            foreach ($path in $script:DefaultFiles.Keys) {
+                Write-TargetFile $target $path ($script:DefaultFiles[$path] -replace "`n", "`r`n")
+            }
+            $before = Get-TreeSnapshot $target
+            $r = Invoke-Installer @{ TargetRepo = $target; Template = 'client'; Replace = $true }
+
+            $r.ExitCode | Should -Be 0
+            $r.Output | Should -Match 'Nothing to change'
+            Get-TreeSnapshot $target | Should -Be $before
+        }
+
+        It 'refuses to write where a folder stands in place of a file' {
+            New-Item -ItemType Directory -Path (Join-Path $target 'CLAUDE.md') | Out-Null
+            $r = Invoke-Installer @{ TargetRepo = $target; Template = 'client'; Replace = $true }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match 'is a folder'
+            Test-Path -LiteralPath (Join-Path $target 'AGENTS.md') | Should -BeFalse
+        }
+
+        It 'previews with -WhatIf and writes nothing' {
+            $r = Invoke-Installer @{ TargetRepo = $target; Template = 'client'; WhatIf = $true }
+
+            $r.ExitCode | Should -Be 0
+            $r.Output | Should -Match 'create\s+AGENTS\.md'
+            Get-ChildItem -LiteralPath $target -Force | Should -BeNullOrEmpty
+        }
+    }
+
+    Context 'write failures' {
+        It 'rolls back every change when a write fails' {
+            Set-TemplateRoute
+            Write-TargetFile $target 'src/AGENTS.md' "Old stack rules`n"
+            Mock Move-Item { Microsoft.PowerShell.Management\Move-Item @PesterBoundParameters }
+            Mock Move-Item { throw 'simulated write failure' } -ParameterFilter { $Destination -like '*CLAUDE.md' }
+            $r = Invoke-Installer @{ TargetRepo = $target; Template = 'client'; Replace = $true }
+
+            $r.ExitCode | Should -Be 1
+            Should -Invoke Move-Item -Exactly -Times 2 -ParameterFilter { $Destination -like '*AGENTS.md' }
+            $r.Error | Should -Match 'simulated write failure'
+            $r.Error | Should -Match 'rolled back'
+            [IO.File]::ReadAllText((Join-Path $target 'src/AGENTS.md')) | Should -BeExactly "Old stack rules`n"
+            Test-Path -LiteralPath (Join-Path $target 'AGENTS.md') | Should -BeFalse
+            Test-Path -LiteralPath (Join-Path $target 'CLAUDE.md') | Should -BeFalse
+            Test-Path -LiteralPath (Join-Path $target '.github') | Should -BeFalse
+            Get-ChildItem -LiteralPath $target -Recurse -Force -Filter '*.tmp-*' | Should -BeNullOrEmpty
+        }
+    }
+}
