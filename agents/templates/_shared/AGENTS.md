@@ -755,7 +755,7 @@ equivalent. With none, skip them.
 
 ## Core Principles (Priority Order)
 
-1. **Vertical Slices** — Implement features UI-to-datastore, not layer-by-layer
+1. **Vertical Slices** — Implement features from the outermost interface inward, not layer-by-layer
 2. **BDD/TDD** — Tests first, always
 3. **Security First** — Designed into every feature from the start
 4. **Accessibility** — WCAG 2.2 AA minimum, semantic HTML (see [Accessibility Requirements](#accessibility-requirements))
