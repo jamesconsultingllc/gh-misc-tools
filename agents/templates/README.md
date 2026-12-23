@@ -31,7 +31,7 @@ gh-misc-tools/
     │   │   ├── .github/workflows/     #   ci.yml + publish.yml (NuGet Trusted Publishing + Trusted Signing OIDC)
     │   │   └── README.md              #   Setup guide for the workflows
     │   ├── Add-AgentInstructions.ps1  # Pull template from GitHub into a target repo
-    │   ├── Sync-SharedAgents.ps1      # Push _shared/AGENTS.md to all 3 template repos
+    │   ├── Sync-SharedAgents.ps1      # Diff _shared/AGENTS.md against the 3 template repos; -Apply opens PRs
     │   └── README.md                  # This file
     └── skills/
         ├── Deploy-Skill.ps1           # Skill deployer (invoked by `gh misc-tools deploy-skill`)
@@ -154,15 +154,39 @@ When you need to change the shared content that applies to all templates:
 ```powershell
 cd agents\templates
 
-# 1. Edit the master copy
+# 1. Edit the master copy, and get it reviewed and merged here first
 notepad _shared\AGENTS.md
 
-# 2. Push to all 3 GitHub template repos
+# 2. Show what would change in each template repo. Read-only.
 .\Sync-SharedAgents.ps1
 
-# Dry run first to see what would change
-.\Sync-SharedAgents.ps1 -DryRun
+# 3. Open one pull request per template repo that needs a change
+.\Sync-SharedAgents.ps1 -Apply
 ```
+
+The sync never writes to a default branch. Without `-Apply` it only reads
+and shows differences. With `-Apply`, for each repo that needs a change, it
+creates a branch named `chore/sync-shared-agents-<hash>`, commits the new
+`AGENTS.md` there, reads the file back to check it, and opens a pull request.
+Review and merge each pull request through that repo's normal gates.
+
+How it merges:
+
+- Text before the first `##` heading, and every shared `##` section, come
+  from `_shared/AGENTS.md`.
+- `##` sections that exist only in the target repo are kept, after the
+  shared section they followed.
+- It stops for a repo, without writing, when a heading repeats, when a
+  heading matches a shared heading except for letter case, or when a code
+  block is never closed.
+- Content is compared exactly. A change in letter case only is a change.
+  Line-ending differences (CRLF or LF) are not.
+- A file that GitHub confirms is missing (the repo is readable, the file
+  returns 404) is proposed as new. Any other read error is a failure.
+
+The script exits with code 1 if any repo fails or stops, and with code 2 if
+`-Apply` and `-DryRun` are used together. `-DryRun` still works, but it is
+no longer needed: showing differences is the default.
 
 ## Updating Stack-Specific Rules
 
@@ -187,7 +211,7 @@ Template repos are snapshots — downstream repos don't auto-update.
 | Item | Purpose |
 |------|---------|
 | `Add-AgentInstructions.ps1` | Install the four agent instruction files from one commit of a template repo into a target repo |
-| `Sync-SharedAgents.ps1` | Push `_shared/AGENTS.md` to all 3 template repos via GitHub API |
+| `Sync-SharedAgents.ps1` | Show how `_shared/AGENTS.md` differs from each template repo's root `AGENTS.md`; with `-Apply`, open a pull request per repo |
 | `gh-misc-tools` | gh CLI extension entry point (`gh misc-tools deploy-skill <name>`) — install via `gh extension install jamesconsultingllc/gh-misc-tools` |
 | `Deploy-Skill.ps1` | Underlying skill deployer (invoked by the gh extension; can also be run directly from a checkout) |
 | `apply-agent-instructions` skill | Agent-driven intelligent merge (detects stack, compares sections, preserves custom content) |
