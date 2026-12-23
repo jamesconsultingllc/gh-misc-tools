@@ -69,7 +69,7 @@ UI Component → API Client / Hook → API Endpoint → Service Layer → Data A
 1. **One feature at a time** — Finish the entire vertical before moving on
 2. **Start from the outside in** — Define the user-facing contract (UI, API, CLI or library API shape) first, then work inward
 3. **Tests at every layer** — Each slice includes tests for every layer it touches
-4. **Commit per slice** — Each vertical slice should be a single, deployable commit
+4. **Commit per slice** — Each vertical slice ends in a deployable commit. Package updates go in their own commit before the feature's commits (see [Dependency Updates](#dependency-updates))
 5. **No partial layers** — Never build "all the API endpoints" then "all the UI" — that's horizontal
 
 ### Workflow
@@ -92,18 +92,43 @@ UI Component → API Client / Hook → API Endpoint → Service Layer → Data A
 **STOP and PLAN before writing any code.**
 
 1. **Understand the task** — Read the task/issue thoroughly
-2. **Check ADO work items** — If using Azure DevOps, read the work item description and acceptance criteria
-3. **Review existing code** — Understand the current implementation and patterns
-4. **Plan the approach** — Outline what files need changes and why
-5. **Only then implement** — One vertical slice at a time
+2. **Check the work item** — If the project tracks work in Azure DevOps or another tracker, read the work item description and acceptance criteria
+3. **Check dependencies** — At the start of each feature, follow [Dependency Updates](#dependency-updates)
+4. **Review existing code** — Understand the current implementation and patterns
+5. **Plan the approach** — Outline what files need changes and why. Name the plan's security and accessibility impact
+6. **Only then implement** — One vertical slice at a time
+
+---
+
+## Dependency Updates
+
+**Every feature starts with the compatible package updates for the project it touches.**
+
+1. **Check** for outdated packages and security advisories, including transitive dependencies.
+   Examples: `dotnet list package --outdated`, `dotnet list package --vulnerable --include-transitive`,
+   `npm outdated` and `npm audit` (or the `pnpm`/`yarn` equivalents).
+2. **Update what is compatible.** Compatible means the new stable version supports the project's
+   target frameworks, and the build and the full test suite pass without code changes. Do not move
+   to a prerelease unless the project already uses one for that package.
+3. **Review** the source, license and release notes of each update.
+4. **Commit the updates on their own, first**, before the feature's commits, so they can be reviewed
+   or reverted alone. Update the central version file and lock files together, and keep related
+   packages on matching versions.
+5. **Keep documented pins.** A version pinned for a documented reason stays pinned.
+6. **Hold back** an update that needs code changes or fails the tests. Track it as its own work item.
+7. **Report** in the pull request what was updated, and what was held back and why.
+
+A security fix does not wait for a feature: apply it straight away.
 
 ---
 
 ## Session Management
 
+These steps apply when the project keeps a session file. Skip them if it does not.
+
 ### Maintain a `session.md` File
 
-Every project should have a `session.md` (or `docs/session.md`) tracking:
+If the project uses one, `session.md` (or `docs/session.md`) tracks:
 - **Last completed task** — Work item ID, title, commit hash
 - **Current task** — What's in progress
 - **Next tasks** — What's queued up
@@ -113,15 +138,15 @@ Every project should have a `session.md` (or `docs/session.md`) tracking:
 ### When Starting Work
 
 1. **Read `session.md`** to understand where we left off
-2. **Read the ADO work item** (if applicable) for full context
+2. **Read the work item** (if the project uses a tracker) for full context
 3. **Update status** as you progress
 
 ### When Finishing a Task
 
 1. **Update `session.md`** — Mark the task Done only when the [Definition of Done](#definition-of-done) is met. Record the commit hash and the test evidence. If a needed suite has not passed yet (for example, E2E that runs after merge), mark the task pending, not Done
-2. **Prompt for next work** — Always end with a clear prompt:
-   > *Task 474 is complete. The next task is **Task 475 - [title]**. Ready to proceed?*
-3. **Never silently finish** — The user should always know what comes next
+2. **Say what comes next** — Report what finished, what is pending and what the next task is
+3. **Keep going when asked to** — If the user asked you to work through a list or a backlog, continue with the next task without waiting. Stop only at an approval gate (publishing, merging, visual checks, or a decision that is the owner's) or when you are blocked
+4. **Never silently finish** — The user should always know what comes next
 
 ---
 
@@ -269,7 +294,7 @@ that build it:
 
 - [ ] All endpoints verify resource ownership (no IDOR)
 - [ ] Security headers configured, no debug info in prod
-- [ ] Dependencies audited, lockfiles used
+- [ ] Dependencies checked and updated per [Dependency Updates](#dependency-updates), lockfiles used
 - [ ] Strong encryption, no hardcoded secrets
 - [ ] Parameterized queries, no XSS
 - [ ] Threat model reviewed for new features
@@ -649,11 +674,56 @@ A review counts only if it is completed (not pending or dismissed) and its revie
 
 ---
 
+## CI Runners
+
+- **Public repositories** run CI on GitHub-hosted runners.
+- **Private repositories** run CI on self-hosted runners where that is safe, because hosted
+  minutes are billed for private repositories. Keep a GitHub-hosted runner only where a
+  self-hosted one cannot run the job safely or at all, and say why in a comment next to
+  `runs-on`.
+- Never run untrusted code (for example, pull requests from forks, or manual runs of untrusted
+  refs) on a self-hosted runner.
+- The workflow templates are written for public repositories. Do not copy them into a private
+  repository unchanged: review every job's `runs-on`, including publish jobs.
+- Check `runs-on` for every job before pushing a workflow change.
+
+---
+
+## Working With AI Agents
+
+These rules apply when AI agents write, review or coordinate work in the repo.
+
+- **Isolate writers.** Every writer, person or agent, works on its own branch in its own worktree.
+- **Choose models on purpose.** Pick the model and reasoning level each task needs, and say which
+  you chose and why. Do not rely on a tool's default.
+- **Grant least privilege.** See [Least Privilege](#least-privilege). Read-only for analysis; write
+  access only to the agent's own worktree.
+- **Use code intelligence.** Where an IDE index or language server is available, use it to find
+  symbols, usages and to refactor. Check every refactor with a build and the affected tests.
+- **Get several views of a new design.** For a new design or architecture, get independent views
+  from different assistants or model families, reconcile them into one design against the actual
+  code, and review the final design against the code before implementation starts.
+- **Review every result independently.** A reviewer that did not do the work reviews each diff and
+  its tests. Send the findings back to the agent that did the work, so it fixes them. A self-review
+  or a dismissed finding is not a clean review.
+- **Keep decisions with the owner.** Delegated agents never merge, publish, tag, dispatch release
+  workflows or change infrastructure. They prepare the work; an authorized person decides.
+- **Report coverage.** In every result, say which specialist agent, tool or reviewer handled each
+  part, and name any part done without one or any specialist that failed.
+- **Ask before restarting.** If a run stops early (a timeout, a limit, unfinished work), first ask
+  it what it was doing, what is done and what blocks it. A long run that is still making progress
+  is not a failure.
+
+---
+
 ## Azure DevOps Integration
+
+These steps apply when the project tracks work in Azure DevOps. With another tracker, follow its
+equivalent. With none, skip them.
 
 ### Before Starting a Task
 
-1. **Assign the work item** to the user
+1. **Assign the work item** to the person doing the work
 2. **Move to In Progress**
 3. **Read the work item description** and acceptance criteria
 
