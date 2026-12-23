@@ -53,7 +53,9 @@ conflicts and the owner's visual approval are separate. See
 ## Inputs
 
 - `PR` — the pull request number (required).
-- `OWNER`, `REPO` — default to the current `gh` repo context.
+- `OWNER`, `REPO` — default to the current `gh` repo context. Every `gh`
+  command below names `$OWNER/$REPO`, so all of them read and change the
+  same pull request, whichever folder you run them from.
 - `COPILOT_LOGIN` — the login GitHub returns for the Copilot reviewer on
   reviews and comments.
 
@@ -72,7 +74,7 @@ COPILOT_LOGIN=copilot-pull-request-reviewer
 ### Step 0: Confirm the PR exists and is open
 
 ```bash
-gh pr view "$PR" --json number,state,headRefName,url \
+gh pr view "$PR" --repo "$OWNER/$REPO" --json number,state,headRefName,url \
   -q '"PR#\(.number) \(.state) \(.headRefName) \(.url)"'
 ```
 
@@ -91,7 +93,7 @@ If you only need a one-shot manual request (no polling), the standalone
 command is:
 
 ```bash
-gh pr edit "$PR" --add-reviewer copilot-pull-request-reviewer
+gh pr edit "$PR" --repo "$OWNER/$REPO" --add-reviewer copilot-pull-request-reviewer
 ```
 
 Avoid hardcoded bot node IDs in GraphQL `requestReviews` mutations — those
@@ -190,7 +192,7 @@ else
   if [ -z "$BEFORE" ] || [ -z "$HEAD_SHA" ]; then
     echo "BLOCKED: cannot read the PR baseline. Nothing was requested."
   # 3. Issue exactly one re-request.
-  elif ! gh pr edit "$PR" --add-reviewer "$COPILOT_LOGIN"; then
+  elif ! gh pr edit "$PR" --repo "$OWNER/$REPO" --add-reviewer "$COPILOT_LOGIN"; then
     echo "BLOCKED: the review request failed."
   else
   # 4. Poll. The `for` loop lives inside this `else` branch so it only
@@ -407,7 +409,7 @@ check_clearance() {
   if [ -z "$PR" ] || [ -z "$OWNER" ] || [ -z "$REPO" ]; then
     echo "BLOCKED: PR, OWNER or REPO is not set (see Inputs)"; return 1
   fi
-  head=$(gh pr view "$PR" --json headRefOid -q .headRefOid) \
+  head=$(gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid -q .headRefOid) \
     || { echo "BLOCKED: cannot read the PR head"; return 1; }
   # Latest completed Copilot review of this exact head, across every page.
   latest=""; cursor=""
@@ -463,7 +465,7 @@ check_clearance() {
   done
   [ "$unresolved" -eq 0 ] || { echo "BLOCKED: $unresolved unresolved thread(s)"; return 1; }
   # Evidence is stale if anyone pushed while we were checking.
-  now=$(gh pr view "$PR" --json headRefOid -q .headRefOid) \
+  now=$(gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid -q .headRefOid) \
     || { echo "BLOCKED: cannot reread the PR head"; return 1; }
   [ "$now" = "$head" ] || { echo "BLOCKED: head moved from $head to $now; review again"; return 1; }
   echo "CLEAR: Copilot reviewed $head with no new comments, and no thread is unresolved."
@@ -504,7 +506,7 @@ This command shows the first three. Read every required check, not only the
 summary:
 
 ```bash
-gh pr view "$PR" --json headRefOid,mergeable,reviewDecision,statusCheckRollup
+gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid,mergeable,reviewDecision,statusCheckRollup
 ```
 
 This skill never merges. Merging is the owner's decision.
