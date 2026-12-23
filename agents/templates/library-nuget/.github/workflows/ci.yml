@@ -368,6 +368,9 @@ jobs:
           name: signing-cert-${{ steps.version.outputs.version }}
           path: ./artifacts/signing-cert-*.cer
           if-no-files-found: error
+          # A re-run of this job uses the same name. Replace the earlier
+          # attempt's certificate with the one this attempt signed with.
+          overwrite: true
           retention-days: 90  # GitHub Actions caps public-repo retention at 90 days; private repos may extend up to 400 via repo settings
 
       - name: Verify package signatures
@@ -406,17 +409,28 @@ jobs:
             echo "::error::No .nupkg files found in ./artifacts to push."
             exit 1
           fi
+          log=$(mktemp)
+          pushed=()
+          skipped=()
           for pkg in "${NUPKGS[@]}"; do
             dotnet nuget push "$pkg" \
               --api-key "$NUGET_API_KEY" \
               --source https://api.nuget.org/v3/index.json \
-              --skip-duplicate
+              --skip-duplicate 2>&1 | tee "$log"
+            # With --skip-duplicate, NuGet exits 0 and logs "already exists at
+            # feed" when nuget.org already has this version.
+            if grep -q 'already exists at feed' "$log"; then skipped+=("${pkg##*/}"); else pushed+=("${pkg##*/}"); fi
           done
           {
-            echo '## Pushed to nuget.org'
+            echo '## nuget.org push'
             echo
-            echo 'nuget.org accepted the push. It now validates and indexes the package, which usually takes under 15 minutes.'
-            echo 'If validation fails later, the error shows under Manage packages on nuget.org. This run still has the signing-cert artifact.'
+            if [ "${#pushed[@]}" -gt 0 ]; then
+              echo "nuget.org accepted: ${pushed[*]}. It now validates and indexes them, which usually takes under 15 minutes."
+              echo 'If validation fails later, the error shows under Manage packages on nuget.org. This run still has the signing-cert artifact.'
+            fi
+            if [ "${#skipped[@]}" -gt 0 ]; then
+              echo "nuget.org already had: ${skipped[*]}. Nothing new was pushed for them. This run signed new copies, which are not the files nuget.org serves."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Explain a rejected push
@@ -628,6 +642,9 @@ jobs:
           name: signing-cert-${{ steps.version.outputs.version }}
           path: ./artifacts/signing-cert-*.cer
           if-no-files-found: error
+          # A re-run of this job uses the same name. Replace the earlier
+          # attempt's certificate with the one this attempt signed with.
+          overwrite: true
           retention-days: 90  # GitHub Actions caps public-repo retention at 90 days; private repos may extend up to 400 via repo settings
 
       - name: Verify package signatures
@@ -659,17 +676,28 @@ jobs:
             echo "::error::No .nupkg files found in ./artifacts to push."
             exit 1
           fi
+          log=$(mktemp)
+          pushed=()
+          skipped=()
           for pkg in "${NUPKGS[@]}"; do
             dotnet nuget push "$pkg" \
               --api-key "$NUGET_API_KEY" \
               --source https://api.nuget.org/v3/index.json \
-              --skip-duplicate
+              --skip-duplicate 2>&1 | tee "$log"
+            # With --skip-duplicate, NuGet exits 0 and logs "already exists at
+            # feed" when nuget.org already has this version.
+            if grep -q 'already exists at feed' "$log"; then skipped+=("${pkg##*/}"); else pushed+=("${pkg##*/}"); fi
           done
           {
-            echo '## Pushed to nuget.org'
+            echo '## nuget.org push'
             echo
-            echo 'nuget.org accepted the push. It now validates and indexes the package, which usually takes under 15 minutes.'
-            echo 'If validation fails later, the error shows under Manage packages on nuget.org. This run still has the signing-cert artifact.'
+            if [ "${#pushed[@]}" -gt 0 ]; then
+              echo "nuget.org accepted: ${pushed[*]}. It now validates and indexes them, which usually takes under 15 minutes."
+              echo 'If validation fails later, the error shows under Manage packages on nuget.org. This run still has the signing-cert artifact.'
+            fi
+            if [ "${#skipped[@]}" -gt 0 ]; then
+              echo "nuget.org already had: ${skipped[*]}. Nothing new was pushed for them. This run signed new copies, which are not the files nuget.org serves."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Explain a rejected push
