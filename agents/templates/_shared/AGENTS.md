@@ -225,13 +225,13 @@ All code must follow **OWASP WSTG v4.2** and address **OWASP Top 10:2025**. Also
   the **OWASP Top 10 for Agentic Applications**.
 
 **References:**
-- OWASP WSTG v4.2: https://owasp.org/www-project-web-security-testing-guide/v42/
-- OWASP Top 10:2025: https://owasp.org/Top10/2025/
-- OWASP ASVS: https://asvs.owasp.org/
-- OWASP API Security Top 10: https://owasp.org/API-Security/
-- OWASP GenAI Security Project (LLM and Agentic Top 10 lists): https://genai.owasp.org/
+- [OWASP Web Security Testing Guide v4.2](https://owasp.org/www-project-web-security-testing-guide/v42/)
+- [OWASP Top 10:2025](https://owasp.org/Top10/2025/)
+- [OWASP Application Security Verification Standard (ASVS)](https://asvs.owasp.org/)
+- [OWASP API Security Top 10](https://owasp.org/API-Security/)
+- [OWASP GenAI Security Project](https://genai.owasp.org/) (LLM and Agentic Top 10 lists)
 - **OWASP Cheat Sheet Series** (local): `${REPOS_ROOT}/owasp-cheatsheets/cheatsheets/`
-- **OWASP Cheat Sheet Series** (web): https://cheatsheetseries.owasp.org/
+- **OWASP Cheat Sheet Series** (web): [cheatsheetseries.owasp.org](https://cheatsheetseries.owasp.org/)
 
 ### Least Privilege
 
