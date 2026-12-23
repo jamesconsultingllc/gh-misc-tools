@@ -543,7 +543,8 @@ git push -u origin release/2.0.0
 
 # 2. Open the release pull request into the stable branch. When every gate
 #    passes, merge it with a merge commit (not squash).
-gh pr create --base main --head release/2.0.0 --title "Release 2.0.0"
+gh pr create --base main --head release/2.0.0 --title "Release 2.0.0" \
+  --body "Release 2.0.0 from develop. Merge with a merge commit, not squash."
 
 # 3. Bump the version file to the stable version in its OWN commit, and merge
 #    it into the stable branch BEFORE tagging. If CI rejects a stable version
@@ -556,7 +557,8 @@ cd ../myrepo-version-2.0.0 || exit 1
 git add -- "$VERSION_FILE"
 git commit -m "chore: bump version to 2.0.0"
 git push -u origin chore/version-2.0.0
-gh pr create --base main --title "chore: bump version to 2.0.0"
+gh pr create --base main --title "chore: bump version to 2.0.0" \
+  --body "Sets the stable version 2.0.0 before the v2.0.0 tag."
 
 # 4. Authorized maintainer only: tag the merged bump commit on the stable
 #    branch. Check first that origin/main is that commit.
@@ -573,15 +575,31 @@ git fetch origin
 git worktree add -b merge/2.0.0-into-develop ../myrepo-merge-2.0.0 origin/develop
 cd ../myrepo-merge-2.0.0 || exit 1
 git merge --no-ff --no-commit origin/main
-#    Keep develop's version file, and stop if it still differs from develop:
+#    In the version file, keep only develop's version value and merge every
+#    other field normally: merge the file again with the version line of
+#    main and of the merge base set to develop's. This needs jq and a JSON
+#    file with a top-level "version" on its own line, such as version.json
+#    or package.json. For another format, or if it stops, do the same by hand.
 if [ -n "$VERSION_FILE" ]; then
-  git checkout origin/develop -- "$VERSION_FILE" || exit 1
-  git diff --cached --quiet origin/develop -- "$VERSION_FILE" || exit 1
+  t=$(mktemp -d) && b=$(git merge-base origin/develop origin/main) &&
+    git show "origin/develop:$VERSION_FILE" > "$t/develop" &&
+    git show "$b:$VERSION_FILE" > "$t/base" &&
+    git show "origin/main:$VERSION_FILE" > "$t/main" &&
+    v=$(jq -er .version "$t/develop") &&
+    L=$(grep -m1 '"version"[[:space:]]*:' "$t/develop") || exit 1
+  for s in base main; do
+    L=$L awk '!d && /"version"[[:space:]]*:/ { print ENVIRON["L"]; d = 1; next } 1' "$t/$s" > "$t/$s.v" &&
+      [ "$(jq -c 'del(.version)' "$t/$s.v")" = "$(jq -c 'del(.version)' "$t/$s")" ] || exit 1
+  done
+  git merge-file -p "$t/develop" "$t/base.v" "$t/main.v" > "$VERSION_FILE" &&
+    [ "$(jq -r .version "$VERSION_FILE")" = "$v" ] && git add -- "$VERSION_FILE" || exit 1
+  rm -rf -- "$t"
 fi
 #    Resolve any other conflicts, then commit the merge:
 git commit -m "Merge 2.0.0 from main into develop"
 git push -u origin merge/2.0.0-into-develop
-gh pr create --base develop --title "Back-merge 2.0.0 into develop"
+gh pr create --base develop --title "Back-merge 2.0.0 into develop" \
+  --body "Merges main into develop after 2.0.0. develop keeps its own version value."
 #    Merge this pull request with a merge commit, not squash.
 ```
 
@@ -596,7 +614,8 @@ cd ../myrepo-hotfix-2.0.1 || exit 1
 # Private repo: get the independent review of the final head first
 # (see Review Gates by Visibility).
 git push -u origin hotfix/2.0.1
-gh pr create --base main --title "Hotfix 2.0.1"
+gh pr create --base main --title "Hotfix 2.0.1" \
+  --body "Hotfix 2.0.1. After it merges: tag it, then back-merge main into develop."
 # After it merges: an authorized maintainer tags the merged commit (as in
 # release step 4). Then back-merge main into develop on a short branch from
 # origin/develop, as in release step 5.
@@ -664,10 +683,10 @@ review is the gate depends on whether the repository is public or private.
 
 2. **Watch for comments** — Monitor the PR for Copilot review comments as they arrive.
 3. **Address every comment** — For each comment, either:
-   - **Fix it** — Make the code change, push, and **resolve the conversation**, or
+   - **Fix it** — Make the code change, run the tests, push, and **resolve the conversation**. In a private repository, push only after an independent review of the new commit is clean (see [Review Gates by Visibility](#review-gates-by-visibility)), or
    - **Justify it** — Reply with a clear, specific reason the comment does not apply (link to existing analyzer rules, architecture tests, OWASP guidance, or the relevant section of `AGENTS.md` / `src/AGENTS.md` when applicable), then **resolve the conversation**.
 4. **Re-request Copilot review** — After pushing fixes (or justifying-and-resolving), **re-request a Copilot review** on the PR (run the same `gh pr edit <PR#> --add-reviewer @copilot` command again).
-5. **Iterate** — Repeat steps 2–4 until a **completed** Copilot review of the PR's **current head commit** returns **zero new comments** and no review thread is unresolved. That clean review of the exact head is the review gate.
+5. **Iterate** — Repeat steps 2–4 until a **completed** Copilot review of the PR's **current head commit** returns **zero new comments**, its summary says it is clean ("Approval recommended", or "generated no comments" in an older summary without a verdict; a review that failed to run does not count), and no review thread is unresolved. That clean review of the exact head is the review gate.
 
 A review counts only if it is completed (not pending or dismissed) and its reviewed commit equals the current head. After every push, the earlier review no longer counts. No review, a review of an older commit, a timeout or a failed check is **not** clearance. Report the PR as blocked and wait or re-request.
 
@@ -684,8 +703,8 @@ A review counts only if it is completed (not pending or dismissed) and its revie
 ### Merge Gate Checklist
 
 - [ ] The review gate for the repo's visibility is met for the exact current head commit:
-  - Public: a completed hosted Copilot review of that head returned zero new comments, and a
-    review was requested after the most recent push
+  - Public: a completed hosted Copilot review of that head returned zero new comments, its
+    summary says it is clean, and a review was requested after the most recent push
   - Private: an independent review of that head is clean (plus a clean local review where the
     team has one, and the hosted loop where it is available), with the rounds recorded in the
     pull request body when it is the only gate

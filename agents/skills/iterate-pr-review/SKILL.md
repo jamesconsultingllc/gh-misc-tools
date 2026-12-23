@@ -5,7 +5,8 @@ description: >-
   completed Copilot review covers the exact current head commit and no review
   thread is unresolved. Requests Copilot review, polls for new comments,
   addresses each one (searching the whole codebase for the same pattern),
-  runs the repo's lint/typecheck/test suite, commits, pushes, resolves
+  runs the repo's lint/typecheck/test suite, commits, pushes (in a private
+  repository only after a clean independent review of that commit), resolves
   addressed threads, re-requests review, and repeats. A timeout, a missing
   review or a review of an older commit never counts as clearance.
   USE FOR: "iterate PR review", "drive PR review to clean", "address Copilot
@@ -39,7 +40,10 @@ prints `CLEAR`. That needs all of these, read fresh after your last push:
 1. A **completed** Copilot review (state `COMMENTED`, `APPROVED` or
    `CHANGES_REQUESTED`; not `PENDING`, not `DISMISSED`) whose reviewed
    commit (`commit.oid`) equals the PR's current head (`headRefOid`).
-2. That review left **zero inline comments**.
+2. That review left **zero inline comments**, and its summary says it is
+   clean: a verdict of "Approval recommended", or, in an older summary
+   without a verdict, "generated no comments". A review that failed or could
+   not run does not count.
 3. A fully paginated `reviewThreads` read returns **zero** threads with
    `isResolved == false`.
 
@@ -53,7 +57,9 @@ conflicts and the owner's visual approval are separate. See
 This skill drives the **hosted** Copilot review. In a public repository it
 is the review gate. In a private repository, the gate is an independent
 review of the final head before you push (see the Pull Request Review
-Workflow in the shared AGENTS.md). Run this loop there too when the hosted
+Workflow in the shared AGENTS.md). Step 6 enforces this: it reads the
+visibility from GitHub, and in a private repository it pushes only a commit
+whose independent review was clean. Run this loop there too when the hosted
 review is available, but it does not replace the independent review.
 
 ## Inputs
@@ -76,6 +82,10 @@ OWNER=$(gh repo view --json owner -q .owner.login)
 REPO=$(gh repo view --json name  -q .name)
 COPILOT_LOGIN=copilot-pull-request-reviewer
 ```
+
+In a private repository, Step 6 also needs `REVIEWED_SHA`: the full SHA of
+the commit that an independent review found clean. Do not set it here. Set
+it in Step 6, only after that review. Step 6b pushes no other commit.
 
 ## Procedure
 
@@ -365,6 +375,22 @@ For every thread:
    with a short justification (linking to the relevant convention in the
    repo's AGENTS.md) and resolve. Do not dismiss the review to silence it.
 
+Read the summary of the latest Copilot review too. When it ends with a
+verdict other than "Approval recommended", treat what it names like a
+comment, even when it left no inline comment: fix it, or reply on the pull
+request with the reason. If the review failed to run, request it again
+(Step 2). Step 9 does not clear the PR until a review of the head says it
+is clean.
+
+```bash
+if r=$(gh pr view "$PR" --repo "$OWNER/$REPO" --json reviews); then
+  echo "$r" | jq -r --arg login "${COPILOT_LOGIN:-copilot-pull-request-reviewer}" \
+    '[.reviews[] | select(.author.login == $login)] | last | .body // empty'
+else
+  echo "BLOCKED: cannot read the reviews"
+fi
+```
+
 ### Step 5: Validate locally before pushing
 
 Run the repo's full check suite as declared in its AGENTS.md / package
@@ -376,11 +402,11 @@ manifest. Examples:
 
 Do not push if any of these fail. Fix the failure first.
 
-### Step 6: Commit and push
+### Step 6: Commit, review if private, then push
 
 If you changed no files this round, because every open thread got a written
 justification instead of a fix, skip this step and go to Step 7. There is
-nothing to commit, and the block below would print `BLOCKED`.
+nothing to commit, and the blocks below would print `BLOCKED`.
 
 Follow repo commit conventions:
 
@@ -388,30 +414,47 @@ Follow repo commit conventions:
 - Commit as the configured Git user. Never add a `Co-authored-by:` trailer.
 - Stage only the files you changed for this round and checked in Step 5.
   Never use `git add -A` or `git add .`: they pick up unrelated, generated
-  or secret files. The block below commits only the files you list, even
-  if something else is already staged.
+  or secret files. Step 6a commits only the files you list, even if
+  something else is already staged.
 - Reference the review batch when relevant, e.g.
   `fix(testimonials): address Copilot round 2 (a11y, alt text)`.
+
+Committing and pushing are separate steps, because the review that must
+come before a push depends on the repository's visibility. Step 6b reads
+it from GitHub, and stops if GitHub does not answer.
+
+- **Public:** push once Step 5 passes. The next Step 2 then requests the
+  hosted review of the new head.
+- **Private** (or internal): push only after an independent review of
+  exactly the commit Step 6a made is clean (see the Pull Request Review
+  Workflow in the shared AGENTS.md). Then set `REVIEWED_SHA` to that
+  commit's full SHA. If the review finds something, fix it, run Step 5 and
+  Step 6a again, and review the new commit. Each change makes a new SHA, so
+  an earlier review never counts.
 
 Push only to the pull request's own branch. A matching commit does not
 prove which branch you are on: several branches can point at one commit,
 and a bare `git push` publishes whatever the current branch tracks. So
-this block reads the PR's head repository and branch from GitHub, finds a
-remote URL in the git config that points at that repository, and pushes to
-that URL with an explicit refspec. It never force-pushes. Fork PRs work
-when you may push to the fork: the block finds a named remote for the fork,
+both blocks read the PR's head repository and branch from GitHub and find a
+remote URL in the git config that points at that repository. Step 6b pushes
+to that URL with an explicit refspec. It never force-pushes. Fork PRs work
+when you may push to the fork: the blocks find a named remote for the fork,
 or the branch remote that `gh pr checkout` sets for a fork PR.
 
-It stops with `BLOCKED` before committing when GitHub returns an empty
-value, when no remote matches, or when the head branch is the base branch,
-the head repository's default branch, or a branch that a ruleset or a
-classic branch protection rule lets change only through pull requests.
-It also stops when GitHub does not answer either rule lookup. Only admins
-can read the classic rule: others get a 404, and GitHub rejects their
-pushes to such a branch anyway. Stop if it prints `BLOCKED`. If the push
-failed, fix the cause and run the block again: it makes the same checks,
-then pushes the commit it already made. If fixing the cause changed files,
-it stops until you add them to that commit.
+Both blocks stop with `BLOCKED`, before committing or pushing, when GitHub
+returns an empty value, when no remote matches, or when the head branch is
+the base branch, the head repository's default branch, or a branch that a
+ruleset or a classic branch protection rule lets change only through pull
+requests. They also stop when GitHub does not answer either rule lookup.
+Only admins can read the classic rule: others get a 404, and GitHub rejects
+their pushes to such a branch anyway. Stop if a block prints `BLOCKED`.
+
+If the push failed, fix the cause and run Step 6b again: it makes the same
+checks, then pushes the commit you already made. If the fix changed files,
+run Step 6a first, which adds them to that commit, and in a private
+repository review the new commit again.
+
+#### Step 6a: Commit
 
 ```bash
 files=(src/example.ts src/example.test.ts)   # replace with the files you changed and checked
@@ -428,9 +471,10 @@ no_pr_rule() {
     *) return 1 ;;
   esac
 }
-push_fix() {
-  local pr_head head_branch base_branch head_repo branch_uri default_branch
-  local want url norm target pushed now
+# Reads the PR's head from GitHub and finds where a push must go. Sets the
+# caller's pr_head, head_branch, head_repo and target, or prints BLOCKED.
+pr_target() {
+  local base_branch branch_uri default_branch want url norm
   { read -r pr_head; read -r head_branch; read -r base_branch; read -r head_repo; read -r branch_uri; } < <(
     gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid,headRefName,baseRefName,headRepository \
       --jq '.headRefOid, .headRefName, .baseRefName, .headRepository.nameWithOwner, (.headRefName | @uri)')
@@ -457,31 +501,66 @@ push_fix() {
   if [ -z "$target" ]; then
     echo "BLOCKED: no remote points at $head_repo. Add one (git remote add <name> https://github.com/$head_repo.git), then run this block again. This run did not commit or push."; return 1
   fi
+}
+# Makes one local commit on top of the PR head, or adds your files to it.
+commit_fix() {
+  local pr_head head_branch head_repo target
+  pr_target || return 1
   if [ "$(git rev-parse HEAD)" = "$pr_head" ]; then
     { git status --short &&               # shows every changed file
       git add -- "${files[@]}" &&
       git diff --cached --stat -- "${files[@]}" &&   # shows what will be committed
       git commit -m "fix(<scope>): address Copilot round <N> (<short summary>)" -- "${files[@]}"; } ||
       { echo "BLOCKED: the commit failed. Nothing was pushed."; return 1; }
-  elif [ "$(git rev-parse -q --verify HEAD^)" != "$pr_head" ] || [ -n "$(git status --porcelain -- "${files[@]}")" ]; then
-    echo "BLOCKED: HEAD must be the head of PR $PR ($pr_head), or one commit on top of it with nothing left uncommitted in your files. To add later changes to that commit: git add -- \"\${files[@]}\" && git commit --amend --no-edit -- \"\${files[@]}\""; return 1
+  elif [ "$(git rev-parse -q --verify HEAD^)" = "$pr_head" ]; then
+    if [ -n "$(git status --porcelain -- "${files[@]}")" ]; then
+      { git add -- "${files[@]}" && git commit -q --amend --no-edit -- "${files[@]}"; } ||
+        { echo "BLOCKED: the commit failed. Nothing was pushed."; return 1; }
+    fi
+  else
+    echo "BLOCKED: HEAD must be the head of PR $PR ($pr_head), or one unpushed commit on top of it. This run did not commit or push."; return 1
   fi
+  echo "COMMITTED: $(git rev-parse HEAD) on top of PR $PR. Nothing was pushed."
+}
+commit_fix
+```
+
+#### Step 6b: Push
+
+Run this in the same shell as Step 6a.
+
+```bash
+push_fix() {
+  local pr_head head_branch head_repo target head vis now
+  declare -F pr_target >/dev/null || { echo "BLOCKED: run Step 6a in this shell first. Nothing was pushed."; return 1; }
+  pr_target || return 1
+  head=$(git rev-parse HEAD)
+  if [ "$(git rev-parse -q --verify HEAD^)" != "$pr_head" ] || [ -n "$(git status --porcelain -- "${files[@]}")" ]; then
+    echo "BLOCKED: HEAD must be one commit on top of PR $PR ($pr_head), with nothing left uncommitted in your files. Run Step 6a. Nothing was pushed."; return 1
+  fi
+  vis=$(gh api "repos/$OWNER/$REPO" --jq '.visibility // empty') || vis=
+  case "$vis" in
+    public) ;;
+    private | internal)
+      [ "${REVIEWED_SHA:-}" = "$head" ] || {
+        echo "BLOCKED: $OWNER/$REPO is $vis. Get an independent review of $head; only if it is clean, set REVIEWED_SHA=$head and run this block again. Nothing was pushed."; return 1; } ;;
+    *) echo "BLOCKED: GitHub did not say whether $OWNER/$REPO is public. Nothing was pushed."; return 1 ;;
+  esac
   git push "$target" "HEAD:refs/heads/$head_branch" ||
-    { echo "BLOCKED: the push failed. The commit is only local. Fix the cause, then run this block again. If the fix changed files, add them to the commit first."; return 1; }
-  pushed=$(git rev-parse HEAD)
+    { echo "BLOCKED: the push failed. The commit is only local. Fix the cause, then run this block again (run Step 6a first if the fix changed files)."; return 1; }
   for _ in 1 2 3 4 5; do
     now=$(gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid -q .headRefOid)
-    [ "$now" = "$pushed" ] && { echo "PUSHED: PR $PR is at $pushed ($head_repo:$head_branch)"; return 0; }
+    [ "$now" = "$head" ] && { echo "PUSHED: PR $PR is at $head ($head_repo:$head_branch)"; return 0; }
     sleep 3
   done
-  echo "BLOCKED: PR $PR is at ${now:-unknown}, not $pushed. The push did not reach the PR."; return 1
+  echo "BLOCKED: PR $PR is at ${now:-unknown}, not $head. The push did not reach the PR."; return 1
 }
 push_fix
 ```
 
 ### Step 7: Resolve every addressed thread
 
-Do this only after Step 6 printed `PUSHED`, or after you skipped Step 6
+Do this only after Step 6b printed `PUSHED`, or after you skipped Step 6
 because no files changed. For each thread fixed by the commit you just
 pushed, or answered with a posted justification, mark it resolved:
 
@@ -503,7 +582,8 @@ request and produce duplicate notifications.
 
 Return to Step 2 with a fresh baseline timestamp after every push, and
 after a round with justifications only: Copilot then reviews the same head
-again, because Step 9 needs a review with no comments. When a
+again, because Step 9 needs a review with no comments and a clean summary.
+When a
 round ends with no new comments, run this check. It reads every page of
 reviews and threads, and it rereads the head at the end. It prints `CLEAR`
 only when every condition in [When to Use](#when-to-use) holds. Anything
@@ -512,7 +592,7 @@ clear.
 
 ```bash
 check_clearance() {
-  local head now page args cursor has latest found unresolved=0 n
+  local head now page args cursor has latest found unresolved=0 n verdict
   local login=${COPILOT_LOGIN:-copilot-pull-request-reviewer}
   if [ -z "$PR" ] || [ -z "$OWNER" ] || [ -z "$REPO" ]; then
     echo "BLOCKED: PR, OWNER or REPO is not set (see Inputs)"; return 1
@@ -529,7 +609,7 @@ check_clearance() {
           pullRequest(number:$pr) {
             reviews(first:100, after:$after) {
               pageInfo { hasNextPage endCursor }
-              nodes { author { login } state commit { oid } comments { totalCount } }
+              nodes { author { login } state commit { oid } comments { totalCount } body }
             }
           }
         }
@@ -548,6 +628,16 @@ check_clearance() {
   [ -n "$latest" ] || { echo "BLOCKED: no completed Copilot review of $head"; return 1; }
   n=$(echo "$latest" | jq '.comments.totalCount')
   [ "$n" -eq 0 ] || { echo "BLOCKED: the Copilot review of $head left $n comment(s)"; return 1; }
+  # Newer Copilot reviews end their summary with a verdict heading, sometimes
+  # for a finding with no inline comment: only "Approval recommended" counts.
+  # Older summaries have no verdict: only "generated no comments" counts.
+  # Anything else, such as a review that failed to run, does not count.
+  verdict=$(echo "$latest" | jq -r '.body // "" | if contains("ccr-overview") then
+      (if test("(^|\n)#+ [^\n]*Approval recommended") then "approve" else "other" end)
+    elif test("generated no (new )?comments") then "approve" else "other" end') \
+    || { echo "BLOCKED: cannot read the review summary"; return 1; }
+  [ "$verdict" = approve ] || {
+    echo "BLOCKED: the summary of the Copilot review of $head does not recommend approval. Address what it says (Step 4), or request the review again if it failed (Step 2)."; return 1; }
   # Unresolved threads, across every page.
   cursor=""
   while : ; do
@@ -576,13 +666,14 @@ check_clearance() {
   now=$(gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid -q .headRefOid) \
     || { echo "BLOCKED: cannot reread the PR head"; return 1; }
   [ "$now" = "$head" ] || { echo "BLOCKED: head moved from $head to $now; review again"; return 1; }
-  echo "CLEAR: Copilot reviewed $head with no new comments, and no thread is unresolved."
+  echo "CLEAR: Copilot reviewed $head with no new comments and a clean summary, and no thread is unresolved."
 }
 check_clearance
 ```
 
 If the check prints `BLOCKED`, go back to the step that fixes the reason:
-Step 2 for a missing or stale review, Step 3 for unresolved threads.
+Step 2 for a missing or stale review, Step 3 for unresolved threads, and
+Step 4 for a summary that does not recommend approval.
 
 ### Step 10: Report
 
@@ -604,6 +695,9 @@ head. Each of these is a separate gate, checked on the same head:
 
 - **CI:** every required check passed. A skipped, cancelled or missing
   required check is not a pass.
+- **Independent review (private repositories):** an independent review of
+  the exact head was clean. Where the hosted review is not available, this
+  is the review gate.
 - **Approvals:** every required human approval is present.
 - **Conflicts:** the branch merges cleanly into its base.
 - **Visual changes:** the owner approved any change that needs a visual
@@ -627,6 +721,9 @@ This skill never merges. Merging is the owner's decision.
   waited. Do not call the PR clear.
 - **Blocked, report and wait:** a query or request failed and a retry did
   not fix it.
+- **Blocked, fix the cause:** Step 6a or 6b printed `BLOCKED`. Fix what it
+  names, for example get the independent review in a private repository,
+  then run that block again. Never push another way.
 - **Stop, ask the user:** CI fails on the PR after a push. Surface the
   failure before iterating further.
 - **Stop, ask the user:** Copilot returns the same comment three rounds in a
@@ -643,6 +740,9 @@ This skill never merges. Merging is the owner's decision.
 - Do not edit only the flagged line when the same pattern exists elsewhere.
 - Do not add a `Co-authored-by:` trailer to any commit.
 - Do not stage with `git add -A` or `git add .`.
+- Do not push with a bare `git push` or with force.
+- Do not push in a private repository before an independent review of
+  exactly that commit is clean, and do not set `REVIEWED_SHA` before it.
 - Do not hardcode bot node IDs in `requestReviews` GraphQL mutations.
 - Do not request a review with the returned login; request with `@copilot`.
 - Do not stop after one round without confirming a clean follow-up review.

@@ -213,16 +213,26 @@ request. Start from the fetched tip of that repo's default branch
 (`template-client` uses `develop`; the others use `main`):
 
 ```powershell
+# Stop at the first failed command (needs PowerShell 7.3 or later).
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$branch = 'docs/update-client-rules'
 gh repo clone jamesconsultingllc/template-client
-cd template-client
+Set-Location template-client
 git fetch origin
 $base = gh repo view --json defaultBranchRef -q .defaultBranchRef.name
-git switch -c docs/update-client-rules "origin/$base"
-notepad src\AGENTS.md
+if (-not $base) { throw 'GitHub did not return the default branch.' }
+git switch -c $branch "origin/$base"
+```
+
+Edit `src/AGENTS.md`. Then commit, and push the new branch by name:
+
+```powershell
+if ((git branch --show-current) -ne $branch) { throw "Not on $branch. Nothing was committed." }
 git add -- src/AGENTS.md
 git commit -m "docs: update client instructions"
-git push -u origin HEAD
-gh pr create --base $base --fill
+git push -u origin $branch
+gh pr create --base $base --head $branch --fill
 ```
 
 Merge it through that repo's normal review gates. Do not push to its default
