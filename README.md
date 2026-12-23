@@ -72,6 +72,10 @@ Forwarded through to `agents/skills/Deploy-Skill.ps1`:
    every folder is put back as it was, and anything that cannot be put back
    is named in the error.
 
+A repository install refuses to write through links. You may pass a linked
+repository folder: the install uses the real folder it points to, and
+stops, also during a rollback, if that folder is gone or has become a link.
+
 Exit codes: `0` installed or already up to date, `1` failed (nothing
 changed, unless the error names something it could not put back), `2`
 invalid arguments. `deploy-all` stops at the first skill that fails.

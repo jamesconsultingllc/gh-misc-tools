@@ -431,4 +431,65 @@ Describe 'Deploy-Skill.ps1' {
             Get-Leftover $repo | Should -BeNullOrEmpty
         }
     }
+
+    Context 'repository folder that becomes a link' {
+        BeforeEach {
+            $global:Repo = $repo
+            $global:Moved = Join-Path $TestDrive ('moved-' + [guid]::NewGuid().ToString('N'))
+            $global:Outside = Join-Path $TestDrive ('outside-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $global:Outside | Out-Null
+            function global:Switch-RepoToLink {
+                [IO.Directory]::Move($global:Repo, $global:Moved)
+                $type = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+                New-Item -ItemType $type -Path $global:Repo -Target $global:Outside | Out-Null
+            }
+        }
+
+        It 'writes nothing when the repository folder becomes a link during the download' {
+            Set-SkillSource
+            Mock Write-Host { Microsoft.PowerShell.Utility\Write-Host @PesterBoundParameters }
+            Mock Write-Host {
+                Switch-RepoToLink
+                Microsoft.PowerShell.Utility\Write-Host @PesterBoundParameters
+            } -ParameterFilter { "$Object" -match '^Source: ' }
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match ('The target repository folder ' + [regex]::Escape($repo) + ' is gone or is now a link')
+            $r.Error | Should -Match 'Nothing was changed'
+            Get-ChildItem -LiteralPath $global:Outside -Force | Should -BeNullOrEmpty
+            Get-ChildItem -LiteralPath $global:Moved -Force | Should -BeNullOrEmpty
+        }
+
+        It 'does not roll back through a repository folder that became a link, and says so' {
+            Write-Tree (Join-Path $global:Outside '.github/skills' $script:Skill) ([ordered]@{ 'SKILL.md' = "not ours`n" })
+            Set-SkillSource
+            Mock Rename-Item { Microsoft.PowerShell.Management\Rename-Item -LiteralPath $LiteralPath -NewName $NewName }
+            Mock Rename-Item {
+                Switch-RepoToLink
+                throw 'simulated write failure'
+            } -ParameterFilter { $NewName -eq 'my-skill' -and $LiteralPath -match '[\\/]\.claude[\\/]skills[\\/]\.my-skill\.new-' }
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match ('Could not restore ' + [regex]::Escape((Join-Path $repo '.github' 'skills' $script:Skill)) +
+                ': The target repository folder ' + [regex]::Escape($repo) + ' is gone or is now a link')
+            $r.Error | Should -Match 'could not be restored'
+            $r.Error | Should -Not -Match 'put back as it was'
+            [IO.File]::ReadAllText((Join-Path $global:Outside '.github/skills' $script:Skill 'SKILL.md')) | Should -BeExactly "not ours`n"
+            (Read-Tree (Join-Path $global:Moved '.github/skills' $script:Skill))['SKILL.md'] | Should -BeExactly $script:Files['SKILL.md']
+        }
+
+        It 'installs into the real folder when started from a linked repository folder' {
+            $link = Join-Path $TestDrive ('link-' + [guid]::NewGuid().ToString('N'))
+            $type = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+            New-Item -ItemType $type -Path $link -Target $repo | Out-Null
+            Set-SkillSource
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $link; Agent = 'copilot' }
+
+            $r.ExitCode | Should -Be 0
+            $r.Output | Should -Match ('Created:\s+' + [regex]::Escape((Join-Path $repo '.github' 'skills' $script:Skill)))
+            (Read-Tree (Join-Path $repo '.github/skills' $script:Skill))['SKILL.md'] | Should -BeExactly $script:Files['SKILL.md']
+        }
+    }
 }
