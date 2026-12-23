@@ -54,14 +54,17 @@ conflicts and the owner's visual approval are separate. See
 
 - `PR` — the pull request number (required).
 - `OWNER`, `REPO` — default to the current `gh` repo context.
+- `COPILOT_LOGIN` — the login GitHub returns for the Copilot reviewer on
+  reviews and comments.
 
 Set these once at the start of the run; every subsequent step assumes they
-are exported in the shell:
+are exported in the shell. If you start a new shell, set them again:
 
 ```bash
 PR=<pr-number>
 OWNER=$(gh repo view --json owner -q .owner.login)
 REPO=$(gh repo view --json name  -q .name)
+COPILOT_LOGIN=copilot-pull-request-reviewer
 ```
 
 ## Procedure
@@ -130,7 +133,7 @@ A failed query is not a result. Log it and keep polling.
 > regardless of age.
 
 ```bash
-COPILOT_LOGIN=copilot-pull-request-reviewer
+COPILOT_LOGIN=${COPILOT_LOGIN:-copilot-pull-request-reviewer}
 # 1. Pre-check unresolved threads with a FULLY PAGINATED count. If the PR
 #    is mid-round (open_threads > 0) we already have feedback to address —
 #    skip the re-request entirely and jump straight to Step 3.
@@ -400,6 +403,10 @@ clear.
 ```bash
 check_clearance() {
   local head now page args cursor has latest found unresolved=0 n
+  local login=${COPILOT_LOGIN:-copilot-pull-request-reviewer}
+  if [ -z "$PR" ] || [ -z "$OWNER" ] || [ -z "$REPO" ]; then
+    echo "BLOCKED: PR, OWNER or REPO is not set (see Inputs)"; return 1
+  fi
   head=$(gh pr view "$PR" --json headRefOid -q .headRefOid) \
     || { echo "BLOCKED: cannot read the PR head"; return 1; }
   # Latest completed Copilot review of this exact head, across every page.
@@ -418,7 +425,7 @@ check_clearance() {
         }
       }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR") \
       || { echo "BLOCKED: the review query failed"; return 1; }
-    found=$(echo "$page" | jq -c --arg login "$COPILOT_LOGIN" --arg head "$head" \
+    found=$(echo "$page" | jq -c --arg login "$login" --arg head "$head" \
       '[.data.repository.pullRequest.reviews.nodes[]
         | select(.author.login==$login and .commit.oid==$head
                  and .state!="PENDING" and .state!="DISMISSED")] | last // empty') \
