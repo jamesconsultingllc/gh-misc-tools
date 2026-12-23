@@ -328,6 +328,9 @@ jobs:
           name: signing-cert-${{ steps.version.outputs.version }}
           path: ./artifacts/signing-cert-*.cer
           if-no-files-found: error
+          # A re-run of this job uses the same name. Replace the earlier
+          # attempt's certificate with the one this attempt signed with.
+          overwrite: true
           retention-days: 90  # GitHub Actions caps public-repo retention at 90 days; private repos may extend up to 400 via repo settings
 
       - name: Verify package signatures
@@ -574,6 +577,9 @@ jobs:
           name: signing-cert-${{ steps.version.outputs.version }}
           path: ./artifacts/signing-cert-*.cer
           if-no-files-found: error
+          # A re-run of this job uses the same name. Replace the earlier
+          # attempt's certificate with the one this attempt signed with.
+          overwrite: true
           retention-days: 90  # GitHub Actions caps public-repo retention at 90 days; private repos may extend up to 400 via repo settings
 
       - name: Verify package signatures
