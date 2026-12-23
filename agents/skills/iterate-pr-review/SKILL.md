@@ -406,8 +406,8 @@ elif [ "$(git rev-parse HEAD)" = "$pr_head" ]; then
     echo "BLOCKED: the commit failed. Nothing was pushed."
   fi
 elif [ "$(git rev-parse HEAD^)" = "$pr_head" ]; then
-  if [ -n "$(git status --porcelain)" ]; then
-    echo "BLOCKED: files changed after the earlier commit. Add them to it (git add -A && git commit --amend --no-edit), then run this block again."
+  if [ -n "$(git status --porcelain -- "${files[@]}")" ]; then
+    echo "BLOCKED: files changed after the earlier commit. Add them to it (git add -- \"\${files[@]}\" && git commit --amend --no-edit), then run this block again."
   else
     echo "Pushing the commit from the earlier attempt: $(git rev-parse HEAD)"
     ready=true
