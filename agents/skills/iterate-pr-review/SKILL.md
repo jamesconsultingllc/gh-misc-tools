@@ -1,12 +1,13 @@
 ---
 name: iterate-pr-review
 description: >-
-  Drive a pull request through the automated Copilot review loop until it has
-  zero unresolved review threads. Requests Copilot review, polls for new
-  comments, addresses each one (searching the whole codebase for the same
-  pattern), runs the repo's lint/typecheck/test suite, commits, pushes,
-  resolves addressed threads, re-requests review, and repeats. Stops only when
-  a fresh review returns with no new comments and all threads are resolved.
+  Drive a pull request through the automated Copilot review loop until a
+  completed Copilot review covers the exact current head commit and no review
+  thread is unresolved. Requests Copilot review, polls for new comments,
+  addresses each one (searching the whole codebase for the same pattern),
+  runs the repo's lint/typecheck/test suite, commits, pushes, resolves
+  addressed threads, re-requests review, and repeats. A timeout, a missing
+  review or a review of an older commit never counts as clearance.
   USE FOR: "iterate PR review", "drive PR review to clean", "address Copilot
   comments", "loop on PR <#>", "watch PR for comments and address them", or
   after opening any new PR. DO NOT USE FOR: dismissing reviews, force-merging,
@@ -15,7 +16,7 @@ license: MIT
 compatibility: Requires bash (arrays, string comparison) plus coreutils (date, seq, sleep), gh CLI authenticated against the target org, and jq. Snippets are not POSIX-portable; on Windows, run from WSL or Git Bash. Repo-agnostic; uses the lint/typecheck/test commands declared in the repo's AGENTS.md or package manifest.
 metadata:
   author: jamesconsultingllc
-  version: "1.0"
+  version: "1.1"
   source: agents/templates/_shared/AGENTS.md § Pull Request Review Workflow
 ---
 
@@ -32,12 +33,22 @@ autonomously on every PR without being reminded.
   "drive review to clean", or names a PR number to work on.
 - After pushing any commit to a PR branch (the loop's tail steps still apply).
 
-**Do not stop after one round.** Stop only when both of these are true on the
-latest review:
+**Do not stop after one round.** The PR is clear only when Step 9's check
+prints `CLEAR`. That needs all of these, read fresh after your last push:
 
-1. The latest Copilot review has **zero new inline comments** since your last push.
-2. The PR's `reviewThreads` GraphQL query returns **zero `isResolved == false`**
-   threads.
+1. A **completed** Copilot review (state `COMMENTED`, `APPROVED` or
+   `CHANGES_REQUESTED`; not `PENDING`, not `DISMISSED`) whose reviewed
+   commit (`commit.oid`) equals the PR's current head (`headRefOid`).
+2. That review left **zero inline comments**.
+3. A fully paginated `reviewThreads` read returns **zero** threads with
+   `isResolved == false`.
+
+Silence is not approval. No review, a review of an older commit, a dismissed
+review, a timeout or a failed query all mean **BLOCKED**, never clear.
+
+Review clearance is only one merge gate. CI, required approvals, merge
+conflicts and the owner's visual approval are separate. See
+[Separate merge gates](#separate-merge-gates).
 
 ## Inputs
 
@@ -99,17 +110,21 @@ re-request forever. Only `unresolved > 0` (after a complete paginated
 read) should suppress the re-request.
 
 Only when the PR is currently clean (`unresolved == 0` across all pages):
-fetch the server-side baseline timestamp **first**, then issue the single
-re-request, then poll the GraphQL `reviews` and `reviewThreads` fields
-every 30s. Break when:
+record the current head commit and the server-side baseline timestamp
+**first**, then issue the single re-request, then poll the GraphQL
+`reviews` and `reviewThreads` fields every 30s. Break when:
 
-- the most recent review **by the Copilot reviewer** has
-  `submittedAt > baseline`, **or**
-- `reviewThreads` contains at least one `isResolved == false` node.
+- a **completed** review **by the Copilot reviewer** of the **recorded head
+  commit** has `submittedAt > baseline`, **or**
+- `reviewThreads` contains at least one `isResolved == false` node, **or**
+- the head commit moved (someone pushed). Start Step 2 again for the new head.
 
-> Note: filter `latest` by author login. A human review landing first would
-> otherwise satisfy the timestamp check and end the poll before Copilot has
-> weighed in. Also: the unresolved check intentionally does not filter by
+A failed query is not a result. Log it and keep polling.
+
+> Note: filter `latest` by author login, reviewed commit and state. A human
+> review landing first, or a Copilot review of an older commit, would
+> otherwise end the poll before Copilot has reviewed this head. Also: the
+> unresolved check intentionally does not filter by
 > timestamp — GitHub does not expose a creation timestamp on the thread
 > itself, only on its comments, and any unresolved thread blocks merge
 > regardless of age.
@@ -154,64 +169,89 @@ if [ "$open_threads" -gt 0 ]; then
   # this whole block is itself inside a higher loop).
   :
 else
-  # 2. Capture the server-provided baseline FIRST. Fetching updatedAt before
-  #    the re-request avoids the race where Copilot's review submission lands
-  #    between the request and the baseline fetch (which would push updatedAt
-  #    >= submittedAt and make the loop miss the new review). Server-provided
-  #    timestamps also dodge local clock skew.
-  BEFORE=$(gh api graphql -f query='query($owner:String!,$repo:String!,$pr:Int!) {
+  # 2. Record the head commit and the server-provided baseline FIRST.
+  #    Fetching updatedAt before the re-request avoids the race where
+  #    Copilot's review submission lands between the request and the
+  #    baseline fetch (which would push updatedAt >= submittedAt and make the
+  #    loop miss the new review). Server-provided timestamps also dodge local
+  #    clock skew. A failed read stops here: there is nothing to compare.
+  base=$(gh api graphql -f query='query($owner:String!,$repo:String!,$pr:Int!) {
       repository(owner:$owner, name:$repo) {
-        pullRequest(number:$pr) { updatedAt }
+        pullRequest(number:$pr) { updatedAt headRefOid }
       }
-    }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR" \
-    | jq -r '.data.repository.pullRequest.updatedAt')
+    }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR") || base=""
+  BEFORE=$(echo "$base" | jq -r '.data.repository.pullRequest.updatedAt // ""' 2>/dev/null)
+  HEAD_SHA=$(echo "$base" | jq -r '.data.repository.pullRequest.headRefOid // ""' 2>/dev/null)
+  reviewed=false
+  unres=0
+  if [ -z "$BEFORE" ] || [ -z "$HEAD_SHA" ]; then
+    echo "BLOCKED: cannot read the PR baseline. Nothing was requested."
   # 3. Issue exactly one re-request.
-  gh pr edit "$PR" --add-reviewer "$COPILOT_LOGIN"
+  elif ! gh pr edit "$PR" --add-reviewer "$COPILOT_LOGIN"; then
+    echo "BLOCKED: the review request failed."
+  else
   # 4. Poll. The `for` loop lives inside this `else` branch so it only
   #    runs in the clean-PR path; the unresolved-PR path above falls
   #    through to Step 3 without ever touching $BEFORE.
   for i in $(seq 1 30); do
     sleep 30
-    out=$(gh api graphql -f query='query($owner:String!,$repo:String!,$pr:Int!) {
+    if ! out=$(gh api graphql -f query='query($owner:String!,$repo:String!,$pr:Int!) {
       repository(owner:$owner, name:$repo) {
         pullRequest(number:$pr) {
+          headRefOid
           # last:100 is the GraphQL max. last:20 risked missing the most
           # recent Copilot review on busy PRs where >20 review events sat
           # between baseline and the new submission.
-          reviews(last:100) { nodes { author { login } state submittedAt } }
+          reviews(last:100) { nodes { author { login } state submittedAt commit { oid } } }
           reviewThreads(first:100) {
             pageInfo { hasNextPage }
             nodes { isResolved }
           }
         }
       }
-    }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR")
-    # Only consider reviews authored by the Copilot reviewer; default to empty
-    # string (not "none") so the lex comparison below cannot accidentally
-    # evaluate true against a real ISO-8601 timestamp.
-    latest=$(echo "$out" | jq -r --arg login "$COPILOT_LOGIN" \
-      '[.data.repository.pullRequest.reviews.nodes[] | select(.author.login==$login)] | (last // {}) | .submittedAt // ""')
+    }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR"); then
+      echo "[$i $(date +%T)] query failed; still waiting"
+      continue
+    fi
+    now_head=$(echo "$out" | jq -r '.data.repository.pullRequest.headRefOid')
+    if [ "$now_head" != "$HEAD_SHA" ]; then
+      echo "head moved from $HEAD_SHA to $now_head; start Step 2 again"
+      break
+    fi
+    # Only a completed review by the Copilot reviewer of this exact head
+    # counts. Default to empty string (not "none") so the lex comparison
+    # below cannot accidentally evaluate true against a real timestamp.
+    latest=$(echo "$out" | jq -r --arg login "$COPILOT_LOGIN" --arg head "$HEAD_SHA" \
+      '[.data.repository.pullRequest.reviews.nodes[]
+        | select(.author.login==$login and .commit.oid==$head
+                 and .state!="PENDING" and .state!="DISMISSED")]
+       | (last // {}) | .submittedAt // ""')
     unres=$(echo "$out" | jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved==false)] | length')
     more=$(echo  "$out" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage')
-    echo "[$i $(date +%T)] latest=${latest:-none} unresolved=$unres hasNextPage=$more"
-    if [ -n "$latest" ] && [ "$latest" \> "$BEFORE" ]; then break; fi
+    echo "[$i $(date +%T)] head=$HEAD_SHA latest=${latest:-none} unresolved=$unres hasNextPage=$more"
+    if [ -n "$latest" ] && [ "$latest" \> "$BEFORE" ]; then reviewed=true; break; fi
     if [ "$unres" -gt 0 ]; then break; fi
     # hasNextPage only means there are >100 threads on the PR; it does NOT imply
     # any unresolved threads. Don't break on it — just note that the unres count
     # is incomplete and let Step 3 do the full paginated read once we do break.
     [ "$more" = "true" ] && echo "  (note: >100 threads exist; unresolved count above is a lower bound)"
   done
+  if [ "$reviewed" != true ] && [ "$unres" -eq 0 ]; then
+    echo "BLOCKED: no completed Copilot review of $HEAD_SHA yet. This is not clearance."
+  fi
+  fi
 fi
 ```
 
-If the loop exits with no new Copilot review and `unres == 0` after ~15
-minutes, run Step 3's fully paginated fetch before declaring the PR clean —
-the in-loop unresolved count inside the 30s polling loop only inspects the
-first 100 threads (the pre-check above does paginate, but the poll body
-below does not, for cost reasons), so on large PRs (`hasNextPage == true`)
-`unres == 0` is a lower bound and an unresolved thread could still exist
-past the first page. Only treat the PR as cleared if the full paginated
-fetch also returns zero unresolved threads.
+If the poll ends without a completed Copilot review of the recorded head,
+the PR is **BLOCKED**, not clear. This includes the ~15-minute timeout.
+Report the head SHA and how long you waited, then ask the user whether to
+wait longer or re-request. Never count threads and call the PR clean
+because nothing arrived.
+
+The in-loop unresolved count only inspects the first 100 threads (the
+pre-check above does paginate, but the poll body does not, for cost
+reasons). Step 9's clearance check reads every page.
 
 ### Step 3: Fetch every unresolved thread
 
@@ -348,10 +388,84 @@ iteration's Step 2 captures a fresh baseline and issues exactly one
 re-request paired with that baseline. Calling it here would duplicate the
 request and produce duplicate notifications.
 
-### Step 9: Loop
+### Step 9: Loop, then confirm clearance
 
-Return to Step 2 with a fresh baseline timestamp. Continue until the latest
-review yields zero new comments **and** the unresolved-thread count is zero.
+Return to Step 2 with a fresh baseline timestamp after every push. When a
+round ends with no new comments, run this check. It reads every page of
+reviews and threads, and it rereads the head at the end. It prints `CLEAR`
+only when every condition in [When to Use](#when-to-use) holds. Anything
+else prints `BLOCKED` with the reason. A failed query is `BLOCKED`, never
+clear.
+
+```bash
+check_clearance() {
+  local head now page args cursor has latest found unresolved=0 n
+  head=$(gh pr view "$PR" --json headRefOid -q .headRefOid) \
+    || { echo "BLOCKED: cannot read the PR head"; return 1; }
+  # Latest completed Copilot review of this exact head, across every page.
+  latest=""; cursor=""
+  while : ; do
+    if [ -z "$cursor" ]; then args=(); else args=(-F after="$cursor"); fi
+    page=$(gh api graphql "${args[@]}" \
+      -f query='query($owner:String!,$repo:String!,$pr:Int!,$after:String) {
+        repository(owner:$owner, name:$repo) {
+          pullRequest(number:$pr) {
+            reviews(first:100, after:$after) {
+              pageInfo { hasNextPage endCursor }
+              nodes { author { login } state commit { oid } comments { totalCount } }
+            }
+          }
+        }
+      }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR") \
+      || { echo "BLOCKED: the review query failed"; return 1; }
+    found=$(echo "$page" | jq -c --arg login "$COPILOT_LOGIN" --arg head "$head" \
+      '[.data.repository.pullRequest.reviews.nodes[]
+        | select(.author.login==$login and .commit.oid==$head
+                 and .state!="PENDING" and .state!="DISMISSED")] | last // empty') \
+      || { echo "BLOCKED: cannot parse the reviews"; return 1; }
+    [ -n "$found" ] && latest="$found"
+    has=$(echo "$page" | jq -r '.data.repository.pullRequest.reviews.pageInfo.hasNextPage')
+    [ "$has" = "true" ] || break
+    cursor=$(echo "$page" | jq -r '.data.repository.pullRequest.reviews.pageInfo.endCursor')
+  done
+  [ -n "$latest" ] || { echo "BLOCKED: no completed Copilot review of $head"; return 1; }
+  n=$(echo "$latest" | jq '.comments.totalCount')
+  [ "$n" -eq 0 ] || { echo "BLOCKED: the Copilot review of $head left $n comment(s)"; return 1; }
+  # Unresolved threads, across every page.
+  cursor=""
+  while : ; do
+    if [ -z "$cursor" ]; then args=(); else args=(-F after="$cursor"); fi
+    page=$(gh api graphql "${args[@]}" \
+      -f query='query($owner:String!,$repo:String!,$pr:Int!,$after:String) {
+        repository(owner:$owner, name:$repo) {
+          pullRequest(number:$pr) {
+            reviewThreads(first:100, after:$after) {
+              pageInfo { hasNextPage endCursor }
+              nodes { isResolved }
+            }
+          }
+        }
+      }' -F owner="$OWNER" -F repo="$REPO" -F pr="$PR") \
+      || { echo "BLOCKED: the thread query failed"; return 1; }
+    n=$(echo "$page" | jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved==false)] | length') \
+      || { echo "BLOCKED: cannot parse the threads"; return 1; }
+    unresolved=$(( unresolved + n ))
+    has=$(echo "$page" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage')
+    [ "$has" = "true" ] || break
+    cursor=$(echo "$page" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor')
+  done
+  [ "$unresolved" -eq 0 ] || { echo "BLOCKED: $unresolved unresolved thread(s)"; return 1; }
+  # Evidence is stale if anyone pushed while we were checking.
+  now=$(gh pr view "$PR" --json headRefOid -q .headRefOid) \
+    || { echo "BLOCKED: cannot reread the PR head"; return 1; }
+  [ "$now" = "$head" ] || { echo "BLOCKED: head moved from $head to $now; review again"; return 1; }
+  echo "CLEAR: Copilot reviewed $head with no new comments, and no thread is unresolved."
+}
+check_clearance
+```
+
+If the check prints `BLOCKED`, go back to the step that fixes the reason:
+Step 2 for a missing or stale review, Step 3 for unresolved threads.
 
 ### Step 10: Report
 
@@ -360,17 +474,48 @@ Report the final status to the user with:
 - PR URL.
 - Total review rounds executed.
 - Brief one-line summary of what each round addressed.
+- The exact head SHA and the `CLEAR` or `BLOCKED` line from Step 9.
 - Final state: lint/typecheck/test counts, build status if rebuilt.
+- The state of each [separate merge gate](#separate-merge-gates). Say which
+  ones are still open. Do not report the PR as ready to merge while any
+  gate is open.
+
+## Separate merge gates
+
+`CLEAR` from Step 9 means only that the Copilot review gate is met for that
+head. Each of these is a separate gate, checked on the same head:
+
+- **CI:** every required check passed. A skipped, cancelled or missing
+  required check is not a pass.
+- **Approvals:** every required human approval is present.
+- **Conflicts:** the branch merges cleanly into its base.
+- **Visual changes:** the owner approved any change that needs a visual
+  check (UI, images, layout, rendered pages). An agent's own look does not
+  count.
+
+This command shows the first three. Read every required check, not only the
+summary:
+
+```bash
+gh pr view "$PR" --json headRefOid,mergeable,reviewDecision,statusCheckRollup
+```
+
+This skill never merges. Merging is the owner's decision.
 
 ## Stop conditions
 
-- ✅ Latest Copilot review has no new inline comments AND `unresolved == 0`.
-- ⚠️  CI fails on the PR after a push — stop and surface the failure to the
-    user before iterating further.
-- ⚠️  Copilot returns the same comment three rounds in a row despite being
-    addressed — stop and ask the user how to proceed (likely false positive
-    that needs a reply rather than a code change).
-- ⛔ PR was closed or merged externally — stop, report.
+- **Done:** Step 9 prints `CLEAR` for the current head.
+- **Blocked, report and wait:** no completed Copilot review of the current
+  head arrived before the poll ended. Report the head SHA and how long you
+  waited. Do not call the PR clear.
+- **Blocked, report and wait:** a query or request failed and a retry did
+  not fix it.
+- **Stop, ask the user:** CI fails on the PR after a push. Surface the
+  failure before iterating further.
+- **Stop, ask the user:** Copilot returns the same comment three rounds in a
+  row despite being addressed. It is likely a false positive that needs a
+  reply rather than a code change.
+- **Stop, report:** the PR was closed or merged externally.
 
 ## Anti-patterns (do not do)
 
@@ -383,6 +528,8 @@ Report the final status to the user with:
    forbids it.
 - ❌ Hardcoding bot node IDs in `requestReviews` GraphQL mutations.
 - ❌ Stopping after one round without confirming a clean follow-up review.
+- ❌ Treating a timeout, a missing review or a review of an older commit as
+   clearance.
 
 ## See also
 
