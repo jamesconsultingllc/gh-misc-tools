@@ -31,7 +31,8 @@ SUBCOMMANDS
       -TargetRepoPath for a per-user install (~/.copilot/skills,
       ~/.claude/skills, ~/.agents/skills). A blank -TargetRepoPath is an
       error. Exit codes: 0 installed or up to date, 1 failed (nothing
-      changed), 2 invalid arguments.
+      changed, unless the error names what it could not put back),
+      2 invalid arguments.
 
   deploy-all [args...]
       Run deploy-skill for every skill under agents/skills/. All extra

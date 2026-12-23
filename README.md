@@ -67,12 +67,14 @@ Forwarded through to `agents/skills/Deploy-Skill.ps1`:
    submodule stops the install.
 3. Every file is downloaded and checked against its size and git hash.
 4. The complete skill is written next to each install folder, then swapped
-   in. Files that were removed upstream are removed. If any step fails,
-   every folder is put back as it was.
+   in. Files that were removed upstream are removed. A folder that appears
+   at the install path in the meantime is left alone. If any step fails,
+   every folder is put back as it was, and anything that cannot be put back
+   is named in the error.
 
 Exit codes: `0` installed or already up to date, `1` failed (nothing
-changed), `2` invalid arguments. `deploy-all` stops at the first skill that
-fails.
+changed, unless the error names something it could not put back), `2`
+invalid arguments. `deploy-all` stops at the first skill that fails.
 
 ## Available Skills
 

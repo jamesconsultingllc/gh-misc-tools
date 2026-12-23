@@ -389,4 +389,46 @@ Describe 'Deploy-Skill.ps1' {
             [IO.File]::ReadAllText((Join-Path $elsewhere 'SKILL.md')) | Should -BeExactly "linked`n"
         }
     }
+
+    Context 'interrupted installs' {
+        It 'names a folder it created but could not remove instead of reporting a full rollback' {
+            Set-SkillSource
+            $global:ForeignFile = Join-Path $repo '.github' 'skills' 'other-skill' 'SKILL.md'
+            Mock Rename-Item { Microsoft.PowerShell.Management\Rename-Item -LiteralPath $LiteralPath -NewName $NewName }
+            Mock Rename-Item {
+                [void][IO.Directory]::CreateDirectory((Split-Path -Parent $global:ForeignFile))
+                [IO.File]::WriteAllText($global:ForeignFile, "another skill`n")
+                throw 'simulated write failure'
+            } -ParameterFilter { $NewName -eq 'my-skill' }
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo; Agent = 'copilot' }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match 'simulated write failure'
+            $r.Error | Should -Match ([regex]::Escape((Join-Path $repo '.github' 'skills')) + ', which this run created: it is not empty')
+            $r.Error | Should -Match 'could not be restored'
+            $r.Error | Should -Not -Match 'put back as it was'
+            [IO.File]::ReadAllText($global:ForeignFile) | Should -BeExactly "another skill`n"
+            Join-Path $repo '.github' 'skills' $script:Skill | Should -Not -Exist
+            Get-Leftover $repo | Should -BeNullOrEmpty
+        }
+
+        It 'leaves a folder alone that appears at the install path after the plan was made' {
+            New-Item -ItemType Directory -Path (Join-Path $repo '.github' 'skills') -Force | Out-Null
+            Set-SkillSource
+            $global:AppearingSkill = Join-Path $repo '.github' 'skills' $script:Skill
+            Mock Rename-Item {
+                [void][IO.Directory]::CreateDirectory($global:AppearingSkill)
+                [IO.File]::WriteAllText((Join-Path $global:AppearingSkill 'SKILL.md'), "someone else's skill`n")
+                Microsoft.PowerShell.Management\Rename-Item -LiteralPath $LiteralPath -NewName $NewName
+            }
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo; Agent = 'copilot' }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match ([regex]::Escape($global:AppearingSkill) + ' appeared after the plan was made')
+            $r.Error | Should -Match 'put back as it was'
+            (Read-Tree $global:AppearingSkill).Keys | Should -Be @('SKILL.md')
+            [IO.File]::ReadAllText((Join-Path $global:AppearingSkill 'SKILL.md')) | Should -BeExactly "someone else's skill`n"
+            Get-Leftover $repo | Should -BeNullOrEmpty
+        }
+    }
 }

@@ -10,7 +10,9 @@
       2. List the skill's files in one call and check every path.
       3. Download every file and check its size and git hash.
       4. Write the complete skill next to each install folder, then swap it
-         in. If any step fails, every install folder is put back as it was.
+         in. A folder that appears at the install path in the meantime is
+         left alone. If any step fails, every install folder is put back as
+         it was, and anything that cannot be put back is named in the error.
 
     The whole skill folder is replaced, so files removed upstream are removed
     here too. Skill files are owned upstream. For AGENTS.md content, which
@@ -66,7 +68,8 @@
 .NOTES
     Exit codes:
       0  Installed, or already up to date.
-      1  Failed. Nothing was changed, or every change was rolled back.
+      1  Failed. Nothing was changed, or every change was rolled back. If
+         something could not be rolled back, the error output names it.
       2  Invalid arguments. Nothing was read or written.
 #>
 [CmdletBinding()]
@@ -206,8 +209,16 @@ function Undo-Install {
     }
     for ($i = $CreatedDirs.Count - 1; $i -ge 0; $i--) {
         $dir = $CreatedDirs[$i]
-        if ((Test-Path -LiteralPath $dir) -and -not (Get-ChildItem -LiteralPath $dir -Force)) {
-            Remove-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path -LiteralPath $dir)) { continue }
+        if (Get-ChildItem -LiteralPath $dir -Force) {
+            $ok = $false
+            Write-Failure "Could not remove the folder $dir, which this run created: it is not empty."
+            continue
+        }
+        try { Remove-Item -LiteralPath $dir -Force }
+        catch {
+            $ok = $false
+            Write-Failure "Could not remove the folder $dir, which this run created: $($_.Exception.Message)"
         }
     }
     return $ok
@@ -400,7 +411,13 @@ try {
                 Rename-Item -LiteralPath $t.Final -NewName (Split-Path -Leaf $t.Old)
                 $t.State = 'moved-old'
             }
-            Rename-Item -LiteralPath $t.New -NewName $t.Leaf
+            # Rename-Item does not replace an existing folder, so a folder
+            # that appeared after the plan was made stays as it is.
+            try { Rename-Item -LiteralPath $t.New -NewName $t.Leaf }
+            catch {
+                if (Test-Path -LiteralPath $t.Final) { throw "$($t.Final) appeared after the plan was made. It was left as it is." }
+                throw
+            }
             $t.State = 'swapped'
         }
     }
