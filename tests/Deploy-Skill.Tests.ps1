@@ -23,12 +23,14 @@ BeforeAll {
 
     # Registers the GitHub API responses for one skill at one commit.
     # -Blobs lets a test replace the blob response for one path.
+    # -Executable lists the paths that git records with mode 100755.
     function Set-SkillSource {
         param(
             $Files = $script:Files,
             [string]$Ref = 'main',
             [object[]]$ExtraEntries = @(),
-            [hashtable]$Blobs = @{}
+            [hashtable]$Blobs = @{},
+            [string[]]$Executable = @()
         )
         Set-GhRoute "GET $script:Repo/commits/$Ref" (New-GhResult -Json @{ sha = $script:Commit })
         Set-GhRoute "GET $script:Repo/contents/agents/skills?ref=$script:Commit" (New-GhResult -Json @(
@@ -46,7 +48,8 @@ BeforeAll {
             }
             $bytes = $script:Utf8.GetBytes($Files[$path])
             $sha = Get-GitId $bytes
-            $entries.Add(@{ path = $path; mode = '100644'; type = 'blob'; sha = $sha; size = $bytes.Length })
+            $mode = if ($Executable -contains $path) { '100755' } else { '100644' }
+            $entries.Add(@{ path = $path; mode = $mode; type = 'blob'; sha = $sha; size = $bytes.Length })
             $blob = if ($Blobs.ContainsKey($path)) { $Blobs[$path] } else {
                 New-GhResult -Json @{ sha = $sha; size = $bytes.Length; encoding = 'base64'; content = [Convert]::ToBase64String($bytes) }
             }
@@ -88,6 +91,20 @@ BeforeAll {
         param([string]$Root)
         @(Get-ChildItem -LiteralPath $Root -Recurse -Directory -Force -ErrorAction SilentlyContinue |
                 Where-Object { $_.Name -match '\.(new|old)-[0-9a-f]{12}$' })
+    }
+
+    # A folder link that needs no admin rights: a junction on Windows, a
+    # symbolic link elsewhere.
+    function New-FolderLink {
+        param([string]$Path, [string]$Target)
+        $type = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+        New-Item -ItemType $type -Path $Path -Target $Target | Out-Null
+    }
+
+    # Unix only: whether the owner may run the file.
+    function Test-UserExecute {
+        param([string]$Path)
+        ([IO.File]::GetUnixFileMode($Path) -band [IO.UnixFileMode]::UserExecute) -ne 0
     }
 }
 
@@ -436,6 +453,70 @@ Describe 'Deploy-Skill.ps1' {
         }
     }
 
+    Context 'file modes' {
+        BeforeEach {
+            $script:WithHelper = [ordered]@{
+                'SKILL.md'       = "# My skill`n`nRun scripts/run.sh.`n"
+                'scripts/run.sh' = "#!/bin/sh`necho hi`n"
+            }
+            $script:HelperRoot = Join-Path $repo '.github/skills' $script:Skill
+        }
+
+        It 'installs a file with mode 100755, and the next run finds it up to date' {
+            Set-SkillSource -Files $script:WithHelper -Executable 'scripts/run.sh'
+            (Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo; Agent = 'copilot' }).ExitCode | Should -Be 0
+
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo; Agent = 'copilot' }
+
+            $r.ExitCode | Should -Be 0
+            $r.Output | Should -Match 'already up to date'
+        }
+
+        It 'sets the executable bit from the git mode' -Skip:$IsWindows {
+            Set-SkillSource -Files $script:WithHelper -Executable 'scripts/run.sh'
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo; Agent = 'copilot' }
+
+            $r.ExitCode | Should -Be 0
+            Test-UserExecute (Join-Path $script:HelperRoot 'scripts/run.sh') | Should -BeTrue
+            Test-UserExecute (Join-Path $script:HelperRoot 'SKILL.md') | Should -BeFalse
+        }
+
+        It 'keeps the executable bit when only SKILL.md changes' -Skip:$IsWindows {
+            Set-SkillSource -Files $script:WithHelper -Executable 'scripts/run.sh'
+            (Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo; Agent = 'copilot' }).ExitCode | Should -Be 0
+            $updated = [ordered]@{ 'SKILL.md' = "# My skill v2`n"; 'scripts/run.sh' = $script:WithHelper['scripts/run.sh'] }
+            Set-SkillSource -Files $updated -Executable 'scripts/run.sh'
+
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo; Agent = 'copilot' }
+
+            $r.ExitCode | Should -Be 0
+            $r.Output | Should -Match '0 added, 1 changed, 0 removed'
+            Test-UserExecute (Join-Path $script:HelperRoot 'scripts/run.sh') | Should -BeTrue
+        }
+
+        It 'counts a changed executable bit as a change (<Label>)' -Skip:$IsWindows -ForEach @(
+            @{ Label = 'lost here'; UpstreamExec = $true }
+            @{ Label = 'dropped upstream'; UpstreamExec = $false }
+        ) {
+            Set-SkillSource -Files $script:WithHelper -Executable 'scripts/run.sh'
+            (Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo; Agent = 'copilot' }).ExitCode | Should -Be 0
+            $helper = Join-Path $script:HelperRoot 'scripts/run.sh'
+            if ($UpstreamExec) {
+                $noExec = [IO.UnixFileMode]'UserExecute, GroupExecute, OtherExecute'
+                [IO.File]::SetUnixFileMode($helper, [IO.File]::GetUnixFileMode($helper) -band -bnot $noExec)
+            }
+            else {
+                Set-SkillSource -Files $script:WithHelper
+            }
+
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo; Agent = 'copilot' }
+
+            $r.ExitCode | Should -Be 0
+            $r.Output | Should -Match '0 added, 1 changed, 0 removed'
+            Test-UserExecute $helper | Should -Be $UpstreamExec
+        }
+    }
+
     Context 'interrupted installs' {
         It 'names a folder it created but could not remove instead of reporting a full rollback' {
             Set-SkillSource
@@ -484,10 +565,14 @@ Describe 'Deploy-Skill.ps1' {
             $global:Moved = Join-Path $TestDrive ('moved-' + [guid]::NewGuid().ToString('N'))
             $global:Outside = Join-Path $TestDrive ('outside-' + [guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Path $global:Outside | Out-Null
+            function global:New-TestLink {
+                param([string]$Path, [string]$Target)
+                $type = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+                New-Item -ItemType $type -Path $Path -Target $Target | Out-Null
+            }
             function global:Switch-RepoToLink {
                 [IO.Directory]::Move($global:Repo, $global:Moved)
-                $type = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
-                New-Item -ItemType $type -Path $global:Repo -Target $global:Outside | Out-Null
+                New-TestLink -Path $global:Repo -Target $global:Outside
             }
         }
 
@@ -501,7 +586,8 @@ Describe 'Deploy-Skill.ps1' {
             $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo }
 
             $r.ExitCode | Should -Be 1
-            $r.Error | Should -Match ('The target repository folder ' + [regex]::Escape($repo) + ' is gone or is now a link')
+            $r.Error | Should -Match ([regex]::Escape((Join-Path $repo '.github' 'skills')) + ' leads to ' +
+                [regex]::Escape((Join-Path $global:Outside '.github' 'skills')))
             $r.Error | Should -Match 'Nothing was changed'
             Get-ChildItem -LiteralPath $global:Outside -Force | Should -BeNullOrEmpty
             Get-ChildItem -LiteralPath $global:Moved -Force | Should -BeNullOrEmpty
@@ -519,11 +605,96 @@ Describe 'Deploy-Skill.ps1' {
 
             $r.ExitCode | Should -Be 1
             $r.Error | Should -Match ('Could not restore ' + [regex]::Escape((Join-Path $repo '.github' 'skills' $script:Skill)) +
-                ': The target repository folder ' + [regex]::Escape($repo) + ' is gone or is now a link')
+                ': ' + [regex]::Escape((Join-Path $repo '.github' 'skills')) + ' leads to ' +
+                [regex]::Escape((Join-Path $global:Outside '.github' 'skills')))
             $r.Error | Should -Match 'could not be restored'
             $r.Error | Should -Not -Match 'put back as it was'
             [IO.File]::ReadAllText((Join-Path $global:Outside '.github/skills' $script:Skill 'SKILL.md')) | Should -BeExactly "not ours`n"
             (Read-Tree (Join-Path $global:Moved '.github/skills' $script:Skill))['SKILL.md'] | Should -BeExactly $script:Files['SKILL.md']
+        }
+
+        It 'refuses a repository install when a folder below the repository is a link' {
+            New-FolderLink -Path (Join-Path $repo '.github') -Target $global:Outside
+            Set-SkillSource
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo; Agent = 'copilot' }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match ([regex]::Escape((Join-Path $repo '.github' 'skills')) + ' leads to ' +
+                [regex]::Escape((Join-Path $global:Outside 'skills')))
+            $r.Error | Should -Match 'Nothing was changed'
+            Get-ChildItem -LiteralPath $global:Outside -Force | Should -BeNullOrEmpty
+        }
+
+        It 'writes nothing outside when .github/skills becomes a link after the plan was made' {
+            Write-Tree (Join-Path $repo '.github/skills/other-skill') ([ordered]@{ 'SKILL.md' = "other`n" })
+            Set-SkillSource
+            $global:Final = Join-Path $repo '.github' 'skills' $script:Skill
+            $global:Fired = $false
+            Mock Test-Path { Microsoft.PowerShell.Management\Test-Path @PesterBoundParameters }
+            Mock Test-Path {
+                $global:Fired = $true
+                [IO.Directory]::Move((Join-Path $global:Repo '.github' 'skills'), $global:Moved)
+                New-TestLink -Path (Join-Path $global:Repo '.github' 'skills') -Target $global:Outside
+                Microsoft.PowerShell.Management\Test-Path @PesterBoundParameters
+            } -ParameterFilter { -not $global:Fired -and $LiteralPath -eq $global:Final }
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo }
+
+            $global:Fired | Should -BeTrue
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match ('Install failed: ' + [regex]::Escape((Join-Path $repo '.github' 'skills')) + ' leads to ' +
+                [regex]::Escape($global:Outside))
+            $r.Error | Should -Match 'put back as it was'
+            Get-ChildItem -LiteralPath $global:Outside -Force | Should -BeNullOrEmpty
+            (Read-Tree $global:Moved).Keys | Should -Be @('other-skill/SKILL.md')
+            Join-Path $repo '.claude' | Should -Not -Exist
+            Join-Path $repo '.agents' | Should -Not -Exist
+        }
+
+        It 'does not roll back through .github/skills after it became a link, and says so' {
+            New-Item -ItemType Directory -Path (Join-Path $repo '.github' 'skills') -Force | Out-Null
+            Write-Tree (Join-Path $global:Outside $script:Skill) ([ordered]@{ 'SKILL.md' = "not ours`n" })
+            Set-SkillSource
+            Mock Rename-Item { Microsoft.PowerShell.Management\Rename-Item -LiteralPath $LiteralPath -NewName $NewName }
+            Mock Rename-Item {
+                [IO.Directory]::Move((Join-Path $global:Repo '.github' 'skills'), $global:Moved)
+                New-TestLink -Path (Join-Path $global:Repo '.github' 'skills') -Target $global:Outside
+                throw 'simulated write failure'
+            } -ParameterFilter { $NewName -eq 'my-skill' -and $LiteralPath -match '[\\/]\.claude[\\/]skills[\\/]\.my-skill\.new-' }
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match ('Could not restore ' + [regex]::Escape((Join-Path $repo '.github' 'skills' $script:Skill)) +
+                ': ' + [regex]::Escape((Join-Path $repo '.github' 'skills')) + ' leads to ' + [regex]::Escape($global:Outside))
+            $r.Error | Should -Match 'could not be restored'
+            [IO.File]::ReadAllText((Join-Path $global:Outside $script:Skill 'SKILL.md')) | Should -BeExactly "not ours`n"
+            (Read-Tree (Join-Path $global:Moved $script:Skill))['SKILL.md'] | Should -BeExactly $script:Files['SKILL.md']
+            Join-Path $repo '.claude' | Should -Not -Exist
+            Join-Path $repo '.agents' | Should -Not -Exist
+        }
+
+        It 'does not remove the previous copy through a repository folder that became a link' {
+            Write-Tree (Join-Path $repo '.github/skills' $script:Skill) ([ordered]@{ 'SKILL.md' = "old`n" })
+            Set-SkillSource
+            $global:OldName = $null
+            Mock Rename-Item { Microsoft.PowerShell.Management\Rename-Item -LiteralPath $LiteralPath -NewName $NewName }
+            Mock Rename-Item {
+                Microsoft.PowerShell.Management\Rename-Item -LiteralPath $LiteralPath -NewName $NewName
+                $skills = Join-Path $global:Repo '.github' 'skills'
+                $global:OldName = (Get-ChildItem -LiteralPath $skills -Directory -Force -Filter '.my-skill.old-*').Name
+                Switch-RepoToLink
+                $keep = Join-Path $global:Outside '.github' 'skills' $global:OldName
+                [void][IO.Directory]::CreateDirectory($keep)
+                [IO.File]::WriteAllText((Join-Path $keep 'keep.md'), "not ours`n")
+            } -ParameterFilter { $NewName -eq 'my-skill' -and $LiteralPath -match '\.my-skill\.new-' }
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo; Agent = 'copilot' }
+
+            $global:OldName | Should -Match '^\.my-skill\.old-[0-9a-f]{12}$'
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match ('Could not remove the previous copy at ' +
+                [regex]::Escape((Join-Path $repo '.github' 'skills' $global:OldName)) + ': .* leads to ')
+            [IO.File]::ReadAllText((Join-Path $global:Outside '.github' 'skills' $global:OldName 'keep.md')) | Should -BeExactly "not ours`n"
+            (Read-Tree (Join-Path $global:Moved '.github/skills' $script:Skill))['SKILL.md'] | Should -BeExactly $script:Files['SKILL.md']
+            (Read-Tree (Join-Path $global:Moved '.github/skills' $global:OldName))['SKILL.md'] | Should -BeExactly "old`n"
         }
 
         It 'installs into the real folder when started from a linked repository folder' {

@@ -15,14 +15,23 @@
          it was, and anything that cannot be put back is named in the error.
 
     A repository install refuses to write through links. You may pass a
-    linked repository folder: the script uses the real folder it points to,
-    and stops, also during a rollback, if that folder is gone or has become
-    a link. Per-user folders that are one folder through a link (such as
-    ~/.claude/skills linked to ~/.agents/skills) get one install.
+    linked repository folder: the script uses the real folder it points to.
+    Per-user folders may be links. Two that are one folder through a link
+    (such as ~/.claude/skills linked to ~/.agents/skills) get one install.
+
+    Right before it writes a skill, swaps it in, rolls it back or removes
+    the previous copy, the script checks that the install folder still
+    leads where it did when the plan was made, from the root of the drive
+    down, and stops if a folder on that path is gone, has become a link,
+    or is a link that now points elsewhere. PowerShell cannot hold a folder
+    open, so a folder swapped for a link between a check and the write
+    right after it is not caught.
 
     The whole skill folder is replaced, so files removed upstream are removed
-    here too. Skill files are owned upstream. For AGENTS.md content, which
-    repositories customize, use the apply-agent-instructions skill instead.
+    here too. On macOS and Linux, files git records as executable get the
+    executable bit, and a changed bit counts as a change. Skill files are
+    owned upstream. For AGENTS.md content, which repositories customize,
+    use the apply-agent-instructions skill instead.
 
     Leave out -TargetRepoPath for a per-user install:
         ~/.copilot/skills/<SkillName>/
@@ -225,20 +234,32 @@ function Resolve-RealPath {
     throw "$Path leads through too many links."
 }
 
-# Throws if the repository folder, resolved to its real path at the start,
-# is gone or is now reached through a link. Does nothing for per-user
-# installs (no Path).
-function Assert-RepoFolder {
-    param([string]$Path)
-    if (-not $Path) { return }
+# Throws unless the target's base folder (the repository or home folder)
+# still exists and its install folder still leads to the real folder found
+# when the plan was made. Resolve-RealPath walks every folder from the root
+# of the drive down, so a folder anywhere on that path that became a link,
+# or a link that now points elsewhere, stops the run.
+function Assert-Destination {
+    param($Target)
+    if (-not [IO.Directory]::Exists($Target.Base)) { throw "The folder $($Target.Base) is missing." }
+    $now = Resolve-RealPath $Target.Parent
     $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
-    if (-not [IO.Directory]::Exists($Path) -or -not $Path.Equals((Resolve-RealPath $Path), $comparison)) {
-        throw "The target repository folder $Path is gone or is now a link."
+    if (-not $now.Equals($Target.RealParent, $comparison)) {
+        throw "$($Target.Parent) leads to $now instead of $($Target.RealParent): a folder on that path is a link, or a link changed during the run."
     }
 }
 
+# Unix only: whether the owner may run the file. PowerShell 7.2 runs on
+# .NET 6, which cannot read file modes, so this asks test(1).
+function Test-Executable {
+    param([string]$Path)
+    & test -x $Path
+    return $LASTEXITCODE -eq 0
+}
+
 # Relative path (with forward slashes, exact letter case) to SHA-256 of
-# every file in an installed skill folder.
+# every file in an installed skill folder. On macOS and Linux an executable
+# file's value ends in ' executable', so a changed bit counts as a change.
 function Get-InstalledFile {
     param([string]$Folder)
     $map = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
@@ -247,48 +268,56 @@ function Get-InstalledFile {
         if (Test-IsLink $item) { throw "$($item.FullName) is a link. Remove it or install by hand." }
         if ($item.PSIsContainer) { continue }
         $relative = $item.FullName.Substring($prefix.Length).Replace([IO.Path]::DirectorySeparatorChar, '/')
-        $map[$relative] = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash
+        $value = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash
+        if (-not $IsWindows -and (Test-Executable $item.FullName)) { $value += ' executable' }
+        $map[$relative] = $value
     }
     return $map
 }
 
+# Puts every target back, last one first, and removes the folders this run
+# created for it. Each step checks the target's path first. Returns $false
+# if anything could not be put back; each such item is named on stderr.
 function Undo-Install {
-    param($Targets, $CreatedDirs, [string]$RepoFolder)
+    param($Targets)
     $ok = $true
     for ($i = $Targets.Count - 1; $i -ge 0; $i--) {
         $t = $Targets[$i]
-        try {
-            Assert-RepoFolder $RepoFolder
-            if ($t.State -eq 'swapped') {
-                Remove-Item -LiteralPath $t.Final -Recurse -Force
-                $t.State = if ($t.HadOld) { 'moved-old' } else { 'planned' }
-            }
-            if ($t.State -eq 'moved-old') {
-                Rename-Item -LiteralPath $t.Old -NewName $t.Leaf
+        if ($t.State -ne 'planned') {
+            try {
+                Assert-Destination $t
+                if ($t.State -eq 'swapped') {
+                    Remove-Item -LiteralPath $t.Final -Recurse -Force
+                    $t.State = if ($t.HadOld) { 'moved-old' } else { 'staged' }
+                }
+                if ($t.State -eq 'moved-old') {
+                    Rename-Item -LiteralPath $t.Old -NewName $t.Leaf
+                    $t.State = 'staged'
+                }
+                if (Test-Path -LiteralPath $t.New) { Remove-Item -LiteralPath $t.New -Recurse -Force }
                 $t.State = 'planned'
             }
-            if (Test-Path -LiteralPath $t.New) { Remove-Item -LiteralPath $t.New -Recurse -Force }
-        }
-        catch {
-            $ok = $false
-            Write-Failure "Could not restore $($t.Final): $($_.Exception.Message)"
-        }
-    }
-    for ($i = $CreatedDirs.Count - 1; $i -ge 0; $i--) {
-        $dir = $CreatedDirs[$i]
-        try {
-            Assert-RepoFolder $RepoFolder
-            if (-not (Test-Path -LiteralPath $dir)) { continue }
-            if (Get-ChildItem -LiteralPath $dir -Force) {
+            catch {
                 $ok = $false
-                Write-Failure "Could not remove the folder $dir, which this run created: it is not empty."
-                continue
+                Write-Failure "Could not restore $($t.Final): $($_.Exception.Message)"
             }
-            Remove-Item -LiteralPath $dir -Force
         }
-        catch {
-            $ok = $false
-            Write-Failure "Could not remove the folder $dir, which this run created: $($_.Exception.Message)"
+        for ($j = $t.Created.Count - 1; $j -ge 0; $j--) {
+            $dir = $t.Created[$j]
+            try {
+                Assert-Destination $t
+                if (-not (Test-Path -LiteralPath $dir)) { continue }
+                if (Get-ChildItem -LiteralPath $dir -Force) {
+                    $ok = $false
+                    Write-Failure "Could not remove the folder $dir, which this run created: it is not empty."
+                    continue
+                }
+                Remove-Item -LiteralPath $dir -Force
+            }
+            catch {
+                $ok = $false
+                Write-Failure "Could not remove the folder $dir, which this run created: $($_.Exception.Message)"
+            }
         }
     }
     return $ok
@@ -326,10 +355,9 @@ try {
             Write-Failure "Target repository folder not found: $TargetRepoPath"
             exit 1
         }
-        # Resolve links once, so a user may start in a linked folder. Later
-        # checks refuse if this real folder is gone or has become a link.
+        # Resolve links once, so a user may start in a linked folder. Every
+        # install folder below it must then be reached without links.
         $installBase = Resolve-RealPath (Resolve-Path -LiteralPath $TargetRepoPath).ProviderPath
-        $repoFolder = $installBase
         $rootsByAgent = [ordered]@{ copilot = '.github/skills'; claude = '.claude/skills'; neutral = '.agents/skills' }
     }
     else {
@@ -337,7 +365,6 @@ try {
         if ([string]::IsNullOrWhiteSpace($homeDir)) { $homeDir = [Environment]::GetFolderPath('UserProfile') }
         if ([string]::IsNullOrWhiteSpace($homeDir)) { throw 'Could not find your home folder.' }
         $installBase = [IO.Path]::GetFullPath($homeDir)
-        $repoFolder = $null
         $rootsByAgent = [ordered]@{ copilot = '.copilot/skills'; claude = '.claude/skills'; neutral = '.agents/skills' }
     }
     $roots = if ($Agent -eq 'all') { @($rootsByAgent.Values) } else { @($rootsByAgent[$Agent]) }
@@ -387,7 +414,7 @@ try {
         if (($sha -notmatch '^[0-9a-f]{40}(?:[0-9a-f]{24})?$') -or (($size -isnot [long]) -and ($size -isnot [int])) -or ($size -lt 0)) {
             throw "GitHub returned no valid id or size for '$path'."
         }
-        $files.Add([pscustomobject]@{ Path = $path; Sha = $sha; Size = [long]$size; Bytes = $null })
+        $files.Add([pscustomobject]@{ Path = $path; Sha = $sha; Size = [long]$size; Executable = ($mode -eq '100755'); Bytes = $null })
     }
     if (-not ($files | Where-Object { $_.Path -ceq 'SKILL.md' })) {
         throw "agents/skills/$SkillName has no SKILL.md at $commit."
@@ -417,32 +444,36 @@ try {
     Write-Host "Checked $($files.Count) file(s)."
 
     # 6. Check each install folder and compare it with the download. The
-    #    repository folder is checked again first: the download takes time.
-    Assert-RepoFolder $repoFolder
+    #    download takes time, so every path is checked now.
     $id = [guid]::NewGuid().ToString('N').Substring(0, 12)
     $wanted = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
     foreach ($f in $files) {
-        $wanted[$f.Path] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([byte[]]$f.Bytes))
+        $value = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([byte[]]$f.Bytes))
+        if ($f.Executable -and -not $IsWindows) { $value += ' executable' }
+        $wanted[$f.Path] = $value
     }
     $planned = [Collections.Generic.Dictionary[string, string]]::new(
         $(if ($IsWindows) { [StringComparer]::OrdinalIgnoreCase } else { [StringComparer]::Ordinal }))
     $targets = foreach ($root in $roots) {
         $parent = [IO.Path]::GetFullPath([IO.Path]::Combine($installBase, $root))
-        if ($repoInstall) {
-            $current = $installBase
-            foreach ($segment in $root.Split('/')) {
-                $current = Join-Path $current $segment
-                if (Test-Path -LiteralPath $current) {
-                    $item = Get-Item -LiteralPath $current -Force
-                    if (-not $item.PSIsContainer) { throw "$current is a file, but a folder is needed there." }
-                    if (Test-IsLink $item) { throw "$current is a link. Remove the link or install by hand." }
-                }
-            }
-        }
-        elseif ((Test-Path -LiteralPath $parent) -and -not (Test-Path -LiteralPath $parent -PathType Container)) {
-            throw "$parent is a file, but a folder is needed there."
-        }
+        $probe = $parent
+        while (-not (Test-Path -LiteralPath $probe)) { $probe = Split-Path -Parent $probe }
+        if (-not (Test-Path -LiteralPath $probe -PathType Container)) { throw "$probe is a file, but a folder is needed there." }
         $final = Join-Path $parent $SkillName
+        # RealParent is where the install folder must lead at every later
+        # step. In a repository it is the path itself, so no link is
+        # allowed below the repository folder. Per-user folders may be
+        # links, as long as they do not change during the run.
+        $t = [pscustomobject]@{
+            Base = $installBase; Parent = $parent
+            RealParent = $(if ($repoInstall) { $parent } else { Resolve-RealPath $parent })
+            Final = $final; Leaf = $SkillName
+            New = Join-Path $parent ".$SkillName.new-$id"; Old = Join-Path $parent ".$SkillName.old-$id"
+            Created = [Collections.Generic.List[string]]::new()
+            HadOld = $false; Added = @(); Changed = @(); Removed = @(); Unchanged = $false
+            State = 'planned'
+        }
+        Assert-Destination $t
         # Per-user folders can be one folder through a link, for example
         # ~/.claude/skills linked to ~/.agents/skills. Install it once.
         $real = Resolve-RealPath $final
@@ -467,14 +498,10 @@ try {
         if ($null -ne $existing) {
             foreach ($key in $existing.Keys) { if (-not $wanted.ContainsKey($key)) { $removed += $key } }
         }
-        [pscustomobject]@{
-            Parent = $parent; Final = $final; Leaf = $SkillName
-            New = Join-Path $parent ".$SkillName.new-$id"; Old = Join-Path $parent ".$SkillName.old-$id"
-            HadOld = ($null -ne $existing)
-            Added = $added; Changed = $changed; Removed = $removed
-            Unchanged = ($null -ne $existing -and ($added.Count + $changed.Count + $removed.Count) -eq 0)
-            State = 'planned'
-        }
+        $t.HadOld = $null -ne $existing
+        $t.Added = $added; $t.Changed = $changed; $t.Removed = $removed
+        $t.Unchanged = $t.HadOld -and ($added.Count + $changed.Count + $removed.Count) -eq 0
+        $t
     }
     $targets = @($targets)
     $toInstall = @($targets | Where-Object { -not $_.Unchanged })
@@ -485,15 +512,16 @@ try {
     }
 
     # 7. Write the complete skill next to each folder, then swap it in.
-    $createdDirs = [Collections.Generic.List[string]]::new()
+    #    Each write first checks that the folder still leads where it did.
     $sep = [IO.Path]::DirectorySeparatorChar
     try {
         foreach ($t in $toInstall) {
-            Assert-RepoFolder $repoFolder
+            Assert-Destination $t
+            $t.State = 'staged'
             $missing = [Collections.Generic.List[string]]::new()
             $probe = $t.Parent
             while (-not (Test-Path -LiteralPath $probe)) { $missing.Insert(0, $probe); $probe = Split-Path -Parent $probe }
-            foreach ($m in $missing) { [void][IO.Directory]::CreateDirectory($m); $createdDirs.Add($m) }
+            foreach ($m in $missing) { [void][IO.Directory]::CreateDirectory($m); $t.Created.Add($m) }
 
             $newPrefix = $t.New + $sep
             foreach ($f in $files) {
@@ -501,10 +529,14 @@ try {
                 if (-not $dest.StartsWith($newPrefix, [StringComparison]::Ordinal)) { throw "'$($f.Path)' resolves outside the skill folder." }
                 [void][IO.Directory]::CreateDirectory((Split-Path -Parent $dest))
                 [IO.File]::WriteAllBytes($dest, [byte[]]$f.Bytes)
+                if ($f.Executable -and -not $IsWindows) {
+                    & chmod +x $dest
+                    if ($LASTEXITCODE -ne 0) { throw "Could not make $dest executable." }
+                }
             }
         }
         foreach ($t in $toInstall) {
-            Assert-RepoFolder $repoFolder
+            Assert-Destination $t
             if ($t.HadOld) {
                 Rename-Item -LiteralPath $t.Final -NewName (Split-Path -Leaf $t.Old)
                 $t.State = 'moved-old'
@@ -521,7 +553,7 @@ try {
     }
     catch {
         Write-Failure "Install failed: $($_.Exception.Message)"
-        if (Undo-Install -Targets $toInstall -CreatedDirs $createdDirs -RepoFolder $repoFolder) {
+        if (Undo-Install -Targets $toInstall) {
             Write-Failure 'Every install folder was put back as it was.'
         }
         else {
@@ -534,10 +566,12 @@ try {
     #    second skill, so failing to remove one is an error.
     $leftovers = @()
     foreach ($t in $toInstall) {
-        if ($t.HadOld) {
-            try { Remove-Item -LiteralPath $t.Old -Recurse -Force }
-            catch { $leftovers += $t.Old }
+        if (-not $t.HadOld) { continue }
+        try {
+            Assert-Destination $t
+            Remove-Item -LiteralPath $t.Old -Recurse -Force
         }
+        catch { $leftovers += "Could not remove the previous copy at $($t.Old): $($_.Exception.Message) Delete it by hand." }
     }
 
     Write-Host ''
@@ -549,7 +583,7 @@ try {
         foreach ($r in $t.Removed) { Write-Host "    removed $r" }
     }
     if ($leftovers.Count -gt 0) {
-        foreach ($l in $leftovers) { Write-Failure "Could not remove the previous copy at $l. Delete it by hand." }
+        foreach ($l in $leftovers) { Write-Failure $l }
         exit 1
     }
     if ($repoInstall) {

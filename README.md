@@ -68,16 +68,22 @@ Forwarded through to `agents/skills/Deploy-Skill.ps1`:
    submodule stops the install.
 3. Every file is downloaded and checked against its size and git hash.
 4. The complete skill is written next to each install folder, then swapped
-   in. Files that were removed upstream are removed. A folder that appears
-   at the install path in the meantime is left alone. If any step fails,
-   every folder is put back as it was, and anything that cannot be put back
-   is named in the error.
+   in. Files that were removed upstream are removed. On macOS and Linux,
+   files git records as executable get the executable bit, and a changed
+   bit counts as a change. A folder that appears at the install path in the
+   meantime is left alone. If any step fails, every folder is put back as
+   it was, and anything that cannot be put back is named in the error.
 
 A repository install refuses to write through links. You may pass a linked
-repository folder: the install uses the real folder it points to, and
-stops, also during a rollback, if that folder is gone or has become a link.
-Per-user folders that are one folder through a link (such as
-`~/.claude/skills` linked to `~/.agents/skills`) get one install.
+repository folder: the install uses the real folder it points to.
+Per-user folders may be links; two that are one folder through a link (such
+as `~/.claude/skills` linked to `~/.agents/skills`) get one install. Right
+before it writes, swaps, rolls back or removes a previous copy, the install
+checks that each install folder still leads where it did when the plan was
+made, and stops if a folder on that path is gone, has become a link, or is
+a link that now points elsewhere. PowerShell cannot hold a folder open, so
+a folder swapped for a link between a check and the write right after it
+is not caught.
 
 Exit codes: `0` installed or already up to date, `1` failed (nothing
 changed, unless the error names something it could not put back), `2`
