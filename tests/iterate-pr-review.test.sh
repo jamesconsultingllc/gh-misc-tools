@@ -93,6 +93,27 @@ check "latest review approves" CLEAR
 REVIEWS="[$(review $HEAD_SHA 0 "$(summary '🟢 Approval recommended')"),$(review $HEAD_SHA 0 "$(summary '🔵 Needs a closer look')")]"
 check "latest review asks for a closer look" BLOCKED
 
+quoted() { printf '<!-- ccr-overview-v2 -->\n\n%s\n### 🟢 Approval recommended\n%s\n\n%s\n' "$1" "$2" "$3"; }
+REVIEWS="[$(review $HEAD_SHA 0 "$(quoted '```md' '```' '### 🔵 Needs a closer look')")]"
+check "quoted approval, then needs a closer look" BLOCKED
+
+REVIEWS="[$(review $HEAD_SHA 0 "$(quoted '```md' '```' 'No verdict.')")]"
+check "quoted approval only" BLOCKED
+
+REVIEWS="[$(review $HEAD_SHA 0 "$(quoted '~~~~' '~~~' 'Never closed.')")]"
+check "approval in a fence that is never closed" BLOCKED
+
+REVIEWS="[$(review $HEAD_SHA 0 "$(quoted '' '' '### 🟡 Changes recommended')")]"
+check "both an approval and another verdict" BLOCKED
+
+REVIEWS="[$(review $HEAD_SHA 0 "$(printf '<!-- ccr-overview-v2 -->\n\n### Not yet: Approval recommended after the fix\n')")]"
+check "a heading that only mentions approval" BLOCKED
+
+REVIEWS="[$(review $HEAD_SHA 0 "$(quoted '```sh
+echo hi
+```' '' 'Fine.')")]"
+check "approval after a closed code fence" CLEAR
+
 REVIEWS="[$(review $HEAD_SHA 1 "$(summary '🟢 Approval recommended')")]"
 check "approval verdict with an inline comment" BLOCKED
 

@@ -636,9 +636,21 @@ check_clearance() {
   # for a finding with no inline comment: only "Approval recommended" counts.
   # Older summaries have no verdict: only "generated no comments" counts.
   # Anything else, such as a review that failed to run, does not count.
-  verdict=$(echo "$latest" | jq -r '.body // "" | if contains("ccr-overview") then
-      (if test("(^|\n)#+ [^\n]*Approval recommended") then "approve" else "other" end)
-    elif test("generated no (new )?comments") then "approve" else "other" end') \
+  # The verdict must be a heading of its own outside code fences, so a quoted
+  # example never counts, and any other verdict heading anywhere blocks.
+  verdict=$(echo "$latest" | jq -r '
+    def outside_fences: reduce split("\n")[] as $line ({fence: "", out: []};
+        ([$line | capture("^ {0,3}(?<f>`{3,}|~{3,})(?<rest>.*)$")] | first) as $m
+        | if .fence == "" then (if $m then .fence = $m.f else .out += [$line] end)
+          elif $m and $m.f[0:1] == .fence[0:1] and ($m.f | length) >= (.fence | length)
+            and ($m.rest | test("^\\s*$")) then .fence = ""
+          else . end) | .out;
+    (.body // "" | gsub("\r"; "")) as $body
+    | if $body | contains("ccr-overview") then
+      (if ([$body | outside_fences[] | select(test("^#{1,6} +(🟢 *)?Approval recommended *$"))] | length) > 0
+          and ($body | test("(^|\n)#{1,6} [^\n]*(Changes recommended|Needs a closer look)") | not)
+        then "approve" else "other" end)
+    elif $body | test("generated no (new )?comments") then "approve" else "other" end') \
     || { echo "BLOCKED: cannot read the review summary"; return 1; }
   [ "$verdict" = approve ] || {
     echo "BLOCKED: the summary of the Copilot review of $head does not recommend approval. Address what it says (Step 4), or request the review again if it failed (Step 2)."; return 1; }
