@@ -175,7 +175,8 @@ jobs:
             /d:sonar.coverage.exclusions="**/*Tests/**,**/*.Tests/**"
 
       - name: Build
-        run: dotnet build "$SOLUTION" --configuration Release --no-restore
+        # PublicRelease=false: see the Pack step.
+        run: dotnet build "$SOLUTION" --configuration Release --no-restore -p:PublicRelease=false
 
       - name: Test (with coverage)
         run: |
@@ -194,13 +195,20 @@ jobs:
           "$RUNNER_TEMP/dotnet-tools/dotnet-sonarscanner" end /d:sonar.token="$SONAR_TOKEN"
 
       - name: Pack (preview, for artifact only)
-        # CI suffix prevents accidental consumption of an unpublished build.
-        # publish-rc / publish-stable below produce the real signed packages.
+        # An unsigned package to inspect, never to publish. The NBGV MSBuild
+        # package ignores VersionSuffix; PublicRelease=false makes it add the
+        # commit id on every ref, so this package never has a version that
+        # publish-rc or publish-stable ships (1.0.0-rc.3.g<commit>, not
+        # 1.0.0-rc.3). Without that package the version is
+        # <VersionPrefix>-ci.<run number>, or the project's own <Version> or
+        # <PackageVersion> if it sets one. publish-rc and publish-stable below
+        # produce the real signed packages.
         run: |
           dotnet pack "$PACKAGE_PROJECT" \
             --configuration Release \
             --no-build \
             --output ./artifacts \
+            -p:PublicRelease=false \
             -p:VersionSuffix="ci.$GITHUB_RUN_NUMBER"
 
       - name: Upload nupkg artifact

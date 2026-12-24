@@ -97,6 +97,9 @@ if ($PSVersionTable.PSVersion -lt [version]'7.2') {
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
+# The script reads native exit codes itself, so a caller's setting must not
+# turn an expected non-zero exit, such as git diff's 1, into a stop.
+$PSNativeCommandUseErrorActionPreference = $false
 
 $SourceFiles = @(
     'AGENTS.md'
@@ -185,12 +188,17 @@ function Get-TemplateFile {
     [pscustomobject]@{ Path = $Path; Bytes = $bytes; Text = $text }
 }
 
+# True for a symbolic link or junction, and when the link target cannot be
+# read. Other reparse points, such as folders synced by OneDrive, are
+# ordinary folders and files, and a path that does not exist is not a link.
+# A method call, not the LinkTarget property, because PowerShell hides
+# errors thrown by property getters.
 function Test-IsLink {
     param([string]$Path)
     $info = [IO.FileInfo]::new($Path)
-    if ($null -ne $info.LinkTarget) { return $true }
-    $attributes = $info.Attributes
-    return ([int]$attributes -ne -1) -and [bool]($attributes -band [IO.FileAttributes]::ReparsePoint)
+    if ([int]$info.Attributes -eq -1) { return $false }
+    try { return $null -ne $info.ResolveLinkTarget($false) }
+    catch { return $true }
 }
 
 # Returns Path with every symbolic link or junction in it, its parent

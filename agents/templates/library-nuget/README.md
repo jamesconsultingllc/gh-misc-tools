@@ -83,20 +83,22 @@ and stamp it with `-p:Version` and `-p:PackageVersion`. Only their packages are 
 published.
 
 Every `build-test` run also uploads an unsigned inspection package, the `nupkg-<run_number>`
-artifact. It passes only `-p:VersionSuffix=ci.<run_number>`. The .NET SDK uses that suffix only
-to build its default version, so anything that sets the version replaces it: the
-Nerdbank.GitVersioning MSBuild package does (for example a `PackageReference` in
-`Directory.Build.props`; the `nbgv` tool alone does not), and so does a `<Version>` or
-`<PackageVersion>` in the project. The inspection package gets:
+artifact. Its build and pack pass `-p:PublicRelease=false` and `-p:VersionSuffix=ci.<run_number>`.
+The Nerdbank.GitVersioning MSBuild package (for example a `PackageReference` in
+`Directory.Build.props`; the `nbgv` tool alone does not change the build) sets the version itself
+and ignores the suffix, and `PublicRelease=false` makes it add the commit id on every ref, even one
+that `publicReleaseRefSpec` lists. The .NET SDK uses the suffix only to build its default
+version, so a `<Version>` or `<PackageVersion>` in the project replaces it too. The inspection
+package gets:
 
 | `build-test` builds | Project without the NBGV package | Project with the NBGV package |
 |---------------------|----------------------------------|-------------------------------|
-| A ref that `publicReleaseRefSpec` does not list (with the `version.json` below: `develop`, `feature/**`, a pull request) | `<VersionPrefix>-ci.<run_number>`, for example `1.0.0-ci.42` | NBGV's version with the commit id and no `-ci` suffix, for example `1.1.0-alpha.3.g664215c3f2` |
-| A ref that it lists (`main`/`master`, `release/**`, `hotfix/**`, a `v*` tag) | `<VersionPrefix>-ci.<run_number>`, for example `1.0.0-ci.42` | The release version of that commit, with no commit id: for example `1.0.0-rc.3` on `release/1.0.0`, the version `publish-rc` publishes, and `1.0.0` on `main` or tag `v1.0.0`, the version `publish-stable` publishes |
+| A ref that `publicReleaseRefSpec` does not list (with the `version.json` below: `develop`, `feature/**`, a pull request) | `<VersionPrefix>-ci.<run_number>`, for example `1.0.0-ci.42` | NBGV's version with the commit id, for example `1.1.0-alpha.3.g664215c3f2` |
+| A ref that it lists (`main`/`master`, `release/**`, `hotfix/**`, a `v*` tag) | `<VersionPrefix>-ci.<run_number>`, for example `1.0.0-ci.42` | NBGV's version with the commit id, for example `1.0.0-rc.3.g3a89cbcd1e` on `release/1.0.0`, where `publish-rc` publishes `1.0.0-rc.3`, and `1.0.0-g3a89cbcd1e` on `main` or tag `v1.0.0`, where `publish-stable` publishes `1.0.0` |
 
-So with the NBGV package, an inspection package from a listed ref has a release version, and only
-its missing signature shows that it was not published. Take packages from nuget.org or from a
-publish job's `published-<version>` artifact, never from `nupkg-<run_number>`.
+A project that sets `<Version>` or `<PackageVersion>` itself gets that version on every ref.
+Otherwise no inspection package has the version of a published package. Take packages from
+nuget.org or from a publish job's `published-<version>` artifact, never from `nupkg-<run_number>`.
 
 **Validation guards** the stable job enforces:
 
