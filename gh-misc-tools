@@ -52,6 +52,10 @@ EXAMPLES
   gh misc-tools deploy-skill iterate-pr-review -TargetRepoPath ~/repos/myrepo
   gh misc-tools deploy-all -Agent copilot
 
+REQUIREMENTS
+  PowerShell 7.2 or later as pwsh on PATH. Deploy-Skill.ps1 stops with
+  exit code 1 and says so on an older version.
+
 UPDATING
   gh extension upgrade gh-misc-tools
 EOF
@@ -59,7 +63,7 @@ EOF
 
 require_pwsh() {
     if ! command -v pwsh >/dev/null 2>&1; then
-        echo "error: 'pwsh' (PowerShell 7+) is required but not on PATH." >&2
+        echo "error: 'pwsh' (PowerShell 7.2 or later) is required but not on PATH." >&2
         echo "  install: https://learn.microsoft.com/powershell/scripting/install/installing-powershell" >&2
         exit 127
     fi

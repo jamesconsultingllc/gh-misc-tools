@@ -60,6 +60,8 @@
     ./Add-AgentInstructions.ps1 -TargetRepo ~/repos/my-api -Template server -Ref <commit-sha> -Replace
 
 .NOTES
+    Needs PowerShell 7.2 or later.
+
     Exit codes:
       0  Done, nothing to change, or -WhatIf.
       1  Failed. Nothing was changed, or every change was rolled back. If
@@ -85,6 +87,13 @@ param(
     [Alias('Force')]
     [switch]$Replace
 )
+
+# Before anything else, so older versions stop with a clear message.
+# Link resolution needs .NET 6, which PowerShell 7.2 is the first to use.
+if ($PSVersionTable.PSVersion -lt [version]'7.2') {
+    [Console]::Error.WriteLine("error: Add-AgentInstructions.ps1 needs PowerShell 7.2 or later; this is $($PSVersionTable.PSVersion). Nothing was read or written.")
+    exit 1
+}
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'

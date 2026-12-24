@@ -54,6 +54,8 @@
     ./Sync-SharedAgents.ps1 -Apply
 
 .NOTES
+    Needs PowerShell 7.2 or later.
+
     Exit codes:
       0  Every repository was read and handled. Differences may exist.
       1  At least one repository failed or was stopped, or setup failed.
@@ -72,6 +74,13 @@ param(
 
     [switch]$DryRun
 )
+
+# Before anything else, so older versions stop with a clear message. The
+# hashing needs .NET 5 or later; 7.2 is the minimum for every script here.
+if ($PSVersionTable.PSVersion -lt [version]'7.2') {
+    [Console]::Error.WriteLine("error: Sync-SharedAgents.ps1 needs PowerShell 7.2 or later; this is $($PSVersionTable.PSVersion). Nothing was read or written.")
+    exit 1
+}
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'

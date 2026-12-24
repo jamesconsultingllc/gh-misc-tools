@@ -8,8 +8,9 @@
 gh extension install jamesconsultingllc/gh-misc-tools
 ```
 
-Requires [PowerShell 7+](https://learn.microsoft.com/powershell/scripting/install/installing-powershell)
-on PATH (the underlying skill deployer is `pwsh`-based).
+Requires [PowerShell 7.2 or later](https://learn.microsoft.com/powershell/scripting/install/installing-powershell)
+on PATH as `pwsh` (the underlying skill deployer is PowerShell-based). On an
+older version the deployer stops with a message and exit code `1`.
 
 The `gh misc-tools` dispatcher itself is a Bash script, so on **Windows**
 you'll need a Bash environment such as **WSL** or **Git Bash** for
