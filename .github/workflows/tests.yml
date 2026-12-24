@@ -50,6 +50,8 @@ jobs:
           bash tests/gh-misc-tools.test.sh
           bash tests/back-merge-version.test.sh
           bash tests/iterate-pr-review.test.sh
+          bash tests/iterate-pr-review-push.test.sh
+          bash tests/apply-agent-instructions.test.sh
 
   workflow-lint:
     name: Workflow lint

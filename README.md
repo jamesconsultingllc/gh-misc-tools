@@ -117,6 +117,12 @@ bash tests/back-merge-version.test.sh
 # The iterate-pr-review clearance check, with gh replaced by a stub
 # (needs Bash and jq)
 bash tests/iterate-pr-review.test.sh
+
+# The commit and push steps of the same skill
+bash tests/iterate-pr-review-push.test.sh
+
+# Template files are read only at a known commit
+bash tests/apply-agent-instructions.test.sh
 ```
 
 These are integration tests. An end-to-end run (install the extension, then

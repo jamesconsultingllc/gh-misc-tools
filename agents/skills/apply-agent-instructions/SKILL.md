@@ -116,9 +116,13 @@ If GitHub MCP tools are unavailable, fall back to `gh api` in the terminal:
 
 ```bash
 repo="jamesconsultingllc/template-{stack}"
-branch=$(gh api "repos/$repo" --jq .default_branch)
-sha=$(gh api "repos/$repo/commits/$branch" --jq .sha)
-gh api "repos/$repo/contents/{path}?ref=$sha" -H "Accept: application/vnd.github.raw"
+# Without a full commit id, GitHub would answer with the newest files, so stop.
+if branch=$(gh api "repos/$repo" --jq .default_branch) && [ -n "$branch" ] &&
+   sha=$(gh api "repos/$repo/commits/$branch" --jq .sha) && [[ $sha =~ ^[0-9a-f]{40}$ ]]; then
+  gh api "repos/$repo/contents/{path}?ref=$sha" -H "Accept: application/vnd.github.raw"
+else
+  echo "BLOCKED: cannot read the commit of $repo; nothing was downloaded"; false
+fi
 ```
 
 If any of the four reads fails, stop and report it. Do not merge a partial
