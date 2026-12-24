@@ -524,8 +524,9 @@ git flow config list   # verify
 
 In a private repository, get the independent review of each branch's final head before each
 `git push` below (see [Review Gates by Visibility](#review-gates-by-visibility)). Each branch push
-sends the commit saved in `head` by its id (`"$head:refs/heads/<branch>"`): the commit you tested
-and, in a private repository, had reviewed. A commit made after that check is never pushed.
+sends the commit saved in `head` by its id (`"${head}:refs/heads/<branch>"`): the commit you tested
+and, in a private repository, had reviewed. A commit made after that check is never pushed. Then
+the branch tracks its own remote branch, as `git push -u` would.
 
 ```bash
 # The repo's own AGENTS.md names its version file. Set it first, for example
@@ -541,7 +542,8 @@ cd ../myrepo-release-2.0.0 || exit 1
 git add -- "$VERSION_FILE"
 git commit -m "chore: set version 2.0.0-rc"
 head=$(git rev-parse HEAD)   # test this commit; in a private repository, get its review
-git push origin "$head:refs/heads/release/2.0.0"
+git push origin "${head}:refs/heads/release/2.0.0" &&
+  git branch --set-upstream-to=origin/release/2.0.0
 # -> CI may publish release candidates (for example 2.0.0-rc.N) from this branch
 
 # 2. Open the release pull request into the stable branch. When every gate
@@ -560,17 +562,21 @@ cd ../myrepo-version-2.0.0 || exit 1
 git add -- "$VERSION_FILE"
 git commit -m "chore: bump version to 2.0.0"
 head=$(git rev-parse HEAD)   # test this commit; in a private repository, get its review
-git push origin "$head:refs/heads/chore/version-2.0.0"
+git push origin "${head}:refs/heads/chore/version-2.0.0" &&
+  git branch --set-upstream-to=origin/chore/version-2.0.0
 gh pr create --base main --head chore/version-2.0.0 --title "chore: bump version to 2.0.0" \
   --body "Sets the stable version 2.0.0 before the v2.0.0 tag."
 
 # 4. Authorized maintainer only: tag the merged bump commit on the stable
-#    branch. Check first that origin/main is that commit, then tag that id.
+#    branch. Check first that origin/main is that commit, then tag that id. The
+#    push stops if the tag already exists or points anywhere else.
 git fetch origin
 head=$(git rev-parse 'origin/main^{commit}')
 git log -1 --oneline "$head"
-git tag -a v2.0.0 -m "v2.0.0" "$head"
-git push origin v2.0.0
+git tag -a v2.0.0 -m "v2.0.0" "$head" &&
+  tag=$(git rev-parse refs/tags/v2.0.0) &&
+  [ "$(git rev-parse "${tag}^{commit}")" = "$head" ] &&
+  git push origin "${tag}:refs/tags/v2.0.0"
 # -> the tag push triggers the stable-publish job
 
 # 5. Back-merge the stable branch into develop through a pull request. Make the
@@ -603,7 +609,8 @@ fi
 #    Resolve any other conflicts, then commit the merge:
 git commit -m "Merge 2.0.0 from main into develop"
 head=$(git rev-parse HEAD)   # test this commit; in a private repository, get its review
-git push origin "$head:refs/heads/merge/2.0.0-into-develop"
+git push origin "${head}:refs/heads/merge/2.0.0-into-develop" &&
+  git branch --set-upstream-to=origin/merge/2.0.0-into-develop
 gh pr create --base develop --head merge/2.0.0-into-develop --title "Back-merge 2.0.0 into develop" \
   --body "Merges main into develop after 2.0.0. develop keeps its own version value."
 #    Merge this pull request with a merge commit, not squash.
@@ -616,11 +623,12 @@ git fetch origin
 git worktree add -b hotfix/2.0.1 ../myrepo-hotfix-2.0.1 origin/main
 cd ../myrepo-hotfix-2.0.1 || exit 1
 # Fix with tests, commit, then bump the version file ($VERSION_FILE, as in the
-# release steps) to 2.0.1 in its own commit.
-# Test the final head. In a private repository, also get its independent review
-# (see Review Gates by Visibility). Then push exactly that commit:
+# release steps) to 2.0.1 in its own commit. Then save the final head:
 head=$(git rev-parse HEAD)
-git push origin "$head:refs/heads/hotfix/2.0.1"
+# Test $head. In a private repository, also get its independent review (see
+# Review Gates by Visibility). Then push exactly that commit:
+git push origin "${head}:refs/heads/hotfix/2.0.1" &&
+  git branch --set-upstream-to=origin/hotfix/2.0.1
 gh pr create --base main --head hotfix/2.0.1 --title "Hotfix 2.0.1" \
   --body "Hotfix 2.0.1. After it merges: tag it, then back-merge main into develop."
 # After it merges: an authorized maintainer tags the merged commit (as in

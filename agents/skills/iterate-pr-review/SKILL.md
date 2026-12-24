@@ -538,7 +538,7 @@ push_fix() {
   pr_target || return 1
   # Every check below and the push use this commit id, not HEAD, which can move.
   head=$(git rev-parse -q --verify 'HEAD^{commit}') || head=
-  if [ -z "$head" ] || [ "$(git rev-parse -q --verify "$head^")" != "$pr_head" ] ||
+  if [ -z "$head" ] || [ "$(git rev-parse -q --verify "${head}^")" != "$pr_head" ] ||
      [ -n "$(git status --porcelain -- "${files[@]}")" ]; then
     echo "BLOCKED: HEAD must be one commit on top of PR $PR ($pr_head), with nothing left uncommitted in your files. Run Step 6a. Nothing was pushed."; return 1
   fi
@@ -550,7 +550,7 @@ push_fix() {
         echo "BLOCKED: $OWNER/$REPO is $vis. Get an independent review of $head; only if it is clean, set REVIEWED_SHA=$head and run this block again. Nothing was pushed."; return 1; } ;;
     *) echo "BLOCKED: GitHub did not say whether $OWNER/$REPO is public. Nothing was pushed."; return 1 ;;
   esac
-  git push "$target" "$head:refs/heads/$head_branch" ||
+  git push "$target" "${head}:refs/heads/$head_branch" ||
     { echo "BLOCKED: the push failed. The commit is only local. Fix the cause, then run this block again (run Step 6a first if the fix changed files)."; return 1; }
   for _ in 1 2 3 4 5; do
     now=$(gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid -q .headRefOid)
