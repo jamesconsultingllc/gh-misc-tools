@@ -80,7 +80,7 @@ BeforeAll {
         param([string]$Root)
         $map = [ordered]@{}
         if (-not (Test-Path -LiteralPath $Root)) { return $map }
-        $prefix = (Get-Item -LiteralPath $Root).FullName.TrimEnd([IO.Path]::DirectorySeparatorChar).Length + 1
+        $prefix = (Get-Item -LiteralPath $Root -Force).FullName.TrimEnd([IO.Path]::DirectorySeparatorChar).Length + 1
         foreach ($f in Get-ChildItem -LiteralPath $Root -Recurse -File -Force | Sort-Object FullName) {
             $map[$f.FullName.Substring($prefix).Replace('\', '/')] = [IO.File]::ReadAllText($f.FullName)
         }
