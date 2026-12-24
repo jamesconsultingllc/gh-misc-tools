@@ -24,13 +24,13 @@ and middleware components. Isolated from HTTP, real auth, and the ASP.NET Core p
 
 ---
 
-## Required Packages (already wired in `Api.Tests.csproj`)
+## Required Packages (example `Api.Tests.csproj`; this staging folder has no project yet)
 
 | Package | Purpose |
 |---------|---------|
 | `xunit` + `xunit.runner.visualstudio` | Test runner |
 | `FluentAssertions` | Assertion DSL — **always use this**, not `Assert.*` |
-| `Moq` | Mocking framework (project uses Moq today; do not introduce NSubstitute alongside) |
+| `NSubstitute` | Mocking framework, the same one `src/AGENTS.md` requires (do not add Moq) |
 | `Microsoft.EntityFrameworkCore.Sqlite` | In-memory relational fake for `DbContext` |
 | `Microsoft.EntityFrameworkCore.InMemory` | Lightweight CRUD-shape fakes |
 | `Microsoft.Extensions.Options` | `Options.Create<T>(...)` for `IOptions<T>` test doubles |

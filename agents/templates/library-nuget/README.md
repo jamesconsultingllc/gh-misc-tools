@@ -25,12 +25,32 @@ NuGet Trusted Publishing matches the **exact workflow filename**, so one file ow
 
 ## Trigger model (GitFlow Pattern B)
 
-| Trigger | Version source | Job(s) that run |
-|---------|----------------|-----------------|
-| Push/PR to `develop`, `feature/**` | NBGV → `<major>.<minor>.<patch>-alpha.<height>+<sha>` | `build-test` only |
+| Trigger | Published version | Job(s) that run |
+|---------|-------------------|-----------------|
+| Push/PR to `develop`, `main`/`master`, `feature/**`, `hotfix/**` | Nothing is published. `build-test` uploads an inspection package (see below) | `build-test` only |
 | Push to `release/**` | NBGV → `<major>.<minor>.<patch>-rc.<height>` | `build-test` + `publish-rc` |
 | Tag `v<MAJOR>.<MINOR>.<PATCH>` | git tag (must equal NBGV-computed version) | `build-test` + `publish-stable` |
 | `hotfix/*` → merge → tag `v*` | Same as tag flow | Same as tag flow |
+
+Only `publish-rc` and `publish-stable` read the version from NBGV (`dotnet nbgv get-version`)
+and stamp it with `-p:Version` and `-p:PackageVersion`. Only their packages are signed and
+published.
+
+Every `build-test` run also uploads an unsigned inspection package, the `nupkg-<run_number>`
+artifact. It passes only `-p:VersionSuffix=ci.<run_number>`. The .NET SDK uses that suffix only
+to build its default version, so anything that sets the version replaces it: the
+Nerdbank.GitVersioning MSBuild package does (for example a `PackageReference` in
+`Directory.Build.props`; the `nbgv` tool alone does not), and so does a `<Version>` or
+`<PackageVersion>` in the project. The inspection package gets:
+
+| `build-test` builds | Project without the NBGV package | Project with the NBGV package |
+|---------------------|----------------------------------|-------------------------------|
+| A ref that `publicReleaseRefSpec` does not list (with the `version.json` below: `develop`, `feature/**`, a pull request) | `<VersionPrefix>-ci.<run_number>`, for example `1.0.0-ci.42` | NBGV's version with the commit id and no `-ci` suffix, for example `1.1.0-alpha.3.g664215c3f2` |
+| A ref that it lists (`main`/`master`, `release/**`, `hotfix/**`, a `v*` tag) | `<VersionPrefix>-ci.<run_number>`, for example `1.0.0-ci.42` | The release version of that commit, with no commit id: for example `1.0.0-rc.3` on `release/1.0.0`, the version `publish-rc` publishes, and `1.0.0` on `main` or tag `v1.0.0`, the version `publish-stable` publishes |
+
+So with the NBGV package, an inspection package from a listed ref has a release version, and only
+its missing signature shows that it was not published. Take packages from nuget.org or from a
+publish job's `published-<version>` artifact, never from `nupkg-<run_number>`.
 
 **Validation guards** the stable job enforces:
 
@@ -64,11 +84,11 @@ dotnet new tool-manifest        # if .config/dotnet-tools.json doesn't exist yet
 dotnet tool install nbgv
 ```
 
-Commit `.config/dotnet-tools.json`. Then create `version.json` **alongside your `Directory.Build.props`** — typically `src/version.json` in this template's layout, or at the repo root if you ship a single-project library without a `src/` folder. The location must match `NBGV_PROJECT_PATH` in `ci.yml` (default: `src`).
+Commit `.config/dotnet-tools.json`. Then create `version.json` **alongside your `Directory.Build.props`** — typically `src/version.json` in this template's layout, or at the repo root if you ship a single-project library without a `src/` folder. The location must match `NBGV_PROJECT_PATH` in `ci.yml` (default: `src`). The `$schema` below is the raw form of the upstream [version.schema.json](https://github.com/dotnet/Nerdbank.GitVersioning/blob/main/src/NerdBank.GitVersioning/version.schema.json).
 
 ```jsonc
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/Nerdbank.GitVersioning/master/src/Nerdbank.GitVersioning/version.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/Nerdbank.GitVersioning/main/src/NerdBank.GitVersioning/version.schema.json",
   "version": "1.0.0-rc.{height}",
   "publicReleaseRefSpec": [
     "^refs/heads/main$",
@@ -86,10 +106,28 @@ Commit `.config/dotnet-tools.json`. Then create `version.json` **alongside your 
 |--------|--------------------------|
 | `develop` | `<next-minor>.0-alpha.{height}` |
 | `release/<X.Y.Z>` | `<X>.<Y>.<Z>-rc.{height}` |
-| `master`/`main` (after release finish) | `<X>.<Y>.<Z>` |
+| `master`/`main` (bump pull request after the release merges) | `<X>.<Y>.<Z>` |
 | `hotfix/<X.Y.Z+1>` | `<X>.<Y>.<Z+1>-rc.{height}` |
 
-`git flow release finish` does the bump-then-tag dance for you, but make sure the bump-commit lands on master *before* the tag (the tag points at the bumped commit; NBGV reads `version.json` from the checked-out commit).
+Nothing bumps the version for you. `git flow release finish` does not edit
+`version.json`, and this template ships no hook that does. Bump it yourself
+in its own commit before tagging:
+
+1. Merge the `release/<X.Y.Z>` pull request into `main`.
+2. Set `"version": "<X>.<Y>.<Z>"` on a short branch from the fetched
+   `origin/main`, commit only `version.json`, and merge it through a pull
+   request. Do not push this change to `release/**`: `publish-rc` fails on a
+   version without `-rc`.
+3. Tag the merged bump commit `v<X>.<Y>.<Z>` (an authorized maintainer). NBGV
+   reads `version.json` from the tagged commit, and `publish-stable` checks
+   that the tag equals that version.
+4. Back-merge `main` into `develop` through a pull request. Make the merge on
+   a short branch from the fetched `origin/develop` (never on `main`). In
+   `version.json`, keep only `develop`'s own `"version"` value and merge the
+   other fields normally; release step 5 in the shared `AGENTS.md` shows
+   how. Merge the pull request with a merge commit.
+
+The shared `AGENTS.md` (GitFlow Branching) has the full release steps.
 
 ### 2. NuGet Trusted Publishing policy
 
@@ -233,7 +271,7 @@ No more unzipping `.nupkg`s and parsing `.signature.p7s` by hand.
 
 ## Verification checklist
 
-- [ ] Push a commit to `develop` — CI green, `nupkg-<run>` and `test-results-<run>` artifacts attached
+- [ ] Merge a pull request into `develop` (or push a `feature/**` branch) — CI green, `nupkg-<run>` and `test-results-<run>` artifacts attached
 - [ ] Open a PR — CI runs against the merge ref
 - [ ] Push `release/X.Y.Z` branch — RC published, signed, `signing-cert-X.Y.Z-rc.N` artifact present
   - `dotnet nuget verify *.nupkg` shows valid Author signature with timestamp

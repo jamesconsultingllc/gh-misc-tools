@@ -14,7 +14,7 @@ that layer; this file is just a router and a statement of the layer model.
 
 | Layer | Project | Framework | Gherkin? | When to write |
 |-------|---------|-----------|----------|---------------|
-| **Unit** | [`Api.Tests/`](Api.Tests/AGENTS.md) | xUnit + FluentAssertions + Moq | No | Every service / validator / mapper / handler change |
+| **Unit** | [`Api.Tests/`](Api.Tests/AGENTS.md) | xUnit + FluentAssertions + NSubstitute | No | Every service / validator / mapper / handler change |
 | **Architecture invariants** | [`Architecture.Tests/`](Architecture.Tests/AGENTS.md) | NetArchTest.Rules + xUnit | No | Add a rule when the same violation has happened more than once |
 | **API integration BDD** | [`IntegrationTests/`](IntegrationTests/AGENTS.md) | Reqnroll + `WebApplicationFactory<Program>` | Yes | Every endpoint, BEFORE implementation (root §Implementation Order) |
 | **E2E acceptance BDD** | [`e2e/`](e2e/AGENTS.md) | Cucumber.js + Playwright (TypeScript) | Yes | Every user-visible flow, every a11y / mobile gate |
@@ -47,11 +47,14 @@ These apply to every project below; layer-specific files refine but do not contr
    comments — the spacing IS the structure.
 3. **Test names describe behavior**, not method names:
    `GetCustomers_returns_403_when_caller_lacks_advisor_role` — not `Test1`, `Should_return_403`.
-4. **OWASP coverage is mandatory** at the layer where it can actually be proven:
-   - A01 IDOR, A03 injection, A07 auth — *primarily* `IntegrationTests/` (real auth + DB).
-   - A02 crypto / A05 misconfig — `Api.Tests/` for option validators, `IntegrationTests/`
-     for end-to-end behavior.
-   - A09 logging — production telemetry + `IntegrationTests/` smoke for a single critical event.
+4. **OWASP coverage is mandatory** at the layer where it can actually be proven. Labels follow
+   OWASP Top 10:2025, as in the root AGENTS.md:
+   - A01 Broken Access Control (IDOR), A05 Injection, A07 Authentication Failures —
+     *primarily* `IntegrationTests/` (real auth pipeline + DB).
+   - A04 Cryptographic Failures / A02 Security Misconfiguration — `Api.Tests/` for option
+     validators, `IntegrationTests/` for end-to-end behavior.
+   - A09 Logging & Alerting Failures — production telemetry + `IntegrationTests/` smoke for a
+     single critical event.
 5. **Error contract = error code, not message text.** Assertions hit machine-readable codes
    (`AUTH_FORBIDDEN`, `VALIDATION_FAILED`, `RESOURCE_NOT_FOUND`); message text is localized
    client-side and is not a contract.
@@ -67,7 +70,7 @@ These apply to every project below; layer-specific files refine but do not contr
 ## Running Everything
 
 ```bash
-# Full sweep (unit + architecture + integration); excludes e2e
+# Unit + architecture + integration. This does NOT run e2e.
 dotnet test
 
 # E2E (separate runtime)
@@ -75,4 +78,8 @@ cd tests/e2e && npm test
 ```
 
 CI runs unit + architecture + integration on every PR; e2e runs against the deployed dev
-environment after merge to `develop` and as a release gate to `main`.
+environment after merge to the integration branch and as a release gate to the stable branch.
+
+A passing `dotnet test` alone is not Done for anything a user can see or use. Under the root
+§Definition of Done, a story with a user flow is Done only when the e2e run on the merged commit
+passes. Until then it is pending. Record the e2e command, the commit SHA and the result.

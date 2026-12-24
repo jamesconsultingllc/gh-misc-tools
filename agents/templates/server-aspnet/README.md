@@ -8,6 +8,7 @@ content moves into a new repo:
 
 | Today (staged here) | Tomorrow (promoted) |
 |---|---|
+| `agents/templates/server-aspnet/src/AGENTS.md` | `template-server-aspnet/src/AGENTS.md` |
 | `agents/templates/server-aspnet/tests/AGENTS.md` | `template-server-aspnet/tests/AGENTS.md` |
 | `agents/templates/server-aspnet/tests/Api.Tests/AGENTS.md` | `template-server-aspnet/tests/Api.Tests/AGENTS.md` |
 | `agents/templates/server-aspnet/tests/IntegrationTests/AGENTS.md` | `template-server-aspnet/tests/IntegrationTests/AGENTS.md` |
@@ -16,16 +17,24 @@ content moves into a new repo:
 
 ## Status
 
-- ✅ **`src/AGENTS.md`** — ASP.NET Core stack rules. Adapted from `template-server`'s 830-line
+- **Staged: `src/AGENTS.md`.** ASP.NET Core stack rules. Adapted from `template-server`'s
   hybrid file by replacing the Functions-specific testing strategy with `WebApplicationFactory<Program>`,
   swapping `[Function]`/`HttpRequestData` for `[ApiController]`/Minimal APIs + `ControllerBase`,
   `FunctionContext.Items` → `HttpContext.Items`, and adding sections on named authorization policies,
   `IExceptionHandler` + `ProblemDetails` (RFC 7807), `ICurrentUser` scoped service, and split
   `/health/live` vs `/health/ready` endpoints. Cloudflare Workers content removed (will live in a
   future `template-server-cloudflare`).
-- ✅ **Test layer AGENTS.md (5 files)** — drafted here based on the patterns established in
-  the rajfinancial repo, adapted for ASP.NET Core (`WebApplicationFactory<Program>`,
-  controllers / Minimal APIs, `[ApiController]`, `ProblemDetails`).
+- **Staged: test layer AGENTS.md (5 files).** Drafted from patterns in an earlier production
+  API, adapted for ASP.NET Core (`WebApplicationFactory<Program>`, controllers / Minimal APIs,
+  `[ApiController]`, `ProblemDetails`).
+- **Not staged yet: projects, CI and the integration README.** There are no `.csproj` or
+  `package.json` files, no CI workflow and no coverage gate here. Package tables and project
+  names in these files are examples until a template repo supplies them.
+
+Decisions the files share: NSubstitute is the only mocking library; the default integration
+suite runs in-process on SQLite, and container tests are optional; OWASP labels follow
+Top 10:2025, as in the shared `AGENTS.md`; the target is a supported .NET release (.NET 10 LTS
+baseline).
 
 ## Promotion plan (when ready)
 

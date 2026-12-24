@@ -23,7 +23,7 @@ host) — *not* a `WebApplicationFactory<Program>`. That's `IntegrationTests`' j
 
 ---
 
-## Required Packages (already wired in `package.json`)
+## Required Packages (example `package.json`; this staging folder has no project yet)
 
 | Package | Purpose |
 |---------|---------|
@@ -34,7 +34,8 @@ host) — *not* a `WebApplicationFactory<Program>`. That's `IntegrationTests`' j
 | `cross-env` | Cross-platform environment variable injection |
 
 When adding accessibility checks, install `@axe-core/playwright` and call it from a step
-that runs after the page is interactive — do **not** roll a custom a11y harness.
+that runs after the page is interactive — do **not** roll a custom a11y harness. Run it with the
+tags `wcag2a`, `wcag2aa`, `wcag21a`, `wcag21aa` and `wcag22aa` (root §Accessibility Requirements).
 
 When the scenario needs an email-driven flow (signup / password reset / OTP), install
 `imapflow` + `mailparser` to read the dev mailbox.
@@ -79,13 +80,19 @@ tests/e2e/
    (`getByRole`, `getByLabel`, `getByText`) — never `getByTestId` unless no semantic locator
    is available. Asserting on CSS class names or DOM structure is forbidden.
 
-4. **Accessibility is non-negotiable** (root §Accessibility):
+4. **Accessibility is non-negotiable** (root §Accessibility Requirements, WCAG 2.2 AA):
    - Every UI scenario family has at least one `@accessibility` companion scenario.
-   - axe violations of severity `serious` or `critical` fail the scenario.
+   - Any axe violation fails the scenario, whatever its impact level. An exception needs an
+     approved reason recorded next to the rule it disables.
    - Keyboard-only flow (Tab / Shift-Tab / Enter / Escape) must complete the same task as
      mouse-driven flow for any interactive component shipped.
-   - Color contrast and focus-visible are part of axe's default ruleset; do not disable
-     them without an ADR.
+   - axe checks text contrast, but it cannot prove that focus is visible and not hidden
+     (2.4.7, 2.4.11), non-text contrast (1.4.11), target size in every case (2.5.8), or a
+     drag alternative (2.5.7). Assert these in explicit steps (for example, check the focused
+     element's outline and bounding box after each Tab) and in the manual checks in the root
+     file.
+   - Add a scenario at 320 CSS px width and one at 200% zoom for every page family (1.4.10,
+     1.4.4).
 
 5. **Localization is exercised, not hardcoded.** When asserting visible text:
    - Prefer `getByRole({ name: /pattern/i })` over exact-string matches when the UI string

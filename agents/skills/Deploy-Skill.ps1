@@ -54,8 +54,8 @@
     # Global install, copilot only: ~/.copilot/skills/iterate-pr-review
 
 .EXAMPLE
-    ./Deploy-Skill.ps1 -TargetRepoPath E:\rajfinancial -SkillName apply-agent-instructions
-    # Repo-local install under E:\rajfinancial\.github\skills\..., etc.
+    ./Deploy-Skill.ps1 -TargetRepoPath ~/src/my-api -SkillName apply-agent-instructions
+    # Repo-local install under ~/src/my-api/.github/skills/..., etc.
 #>
 [CmdletBinding()]
 param(

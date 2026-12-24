@@ -1,26 +1,28 @@
 ---
 name: iterate-plan-review
 description: >-
-  Drive a design plan or proposal document through an automated GPT-5.5 review
+  Drive a design plan or proposal document through an independent review
   loop until it converges on `OVERALL: READY-TO-IMPLEMENT`. Extracts the
-  reviewable section of the plan, runs a code-review sub-agent against it,
-  absorbs every finding back into the plan as a numbered design question and
-  (when settled) as a locked-constraint bullet, and re-reviews. Stops only
-  when a fresh pass returns zero HIGH findings AND ≤2 MEDIUM findings.
+  reviewable section of the plan, runs one or more independent reviewer
+  sub-agents against it, absorbs every finding back into the plan as a
+  numbered design question and (when settled) as a locked-constraint bullet,
+  and re-reviews. Stops only when a fresh pass on the current text returns
+  zero HIGH and zero MEDIUM findings.
   USE FOR: "iterate the plan", "review the plan like a PR", "drive plan to
-  ready-to-implement", "GPT-5.5 review the plan", "loop on plan.md",
-  "converge the design doc". DO NOT USE FOR: implementing the plan, writing
-  the plan from scratch, reviewing actual source code (use iterate-pr-review
-  or the code-review agent directly for code).
+  ready-to-implement", "have another model review the plan", "loop on
+  plan.md", "converge the design doc". DO NOT USE FOR: implementing the plan,
+  writing the plan from scratch, reviewing actual source code (use
+  iterate-pr-review or the code-review agent directly for code).
 license: MIT
-compatibility: Requires an agent runtime with access to the `task` tool and a
-  GPT-5.5-class (or stronger) code-review sub-agent. No external CLI
-  dependencies; the loop is entirely in-agent. Plan documents are expected to
-  be Markdown.
+compatibility: Requires an agent runtime with access to the `task` tool and
+  at least one strong reviewer model that did not write the plan. For new
+  designs, reviewers from two or more model families are recommended. No
+  external CLI dependencies; the loop is entirely in-agent. Plan documents
+  are expected to be Markdown.
 metadata:
   author: jamesconsultingllc
-  version: "1.0"
-  source: jamesconsultingllc/anonymize wave-5 plan iteration (7-pass convergence)
+  version: "1.1"
+  source: a 7-pass design-plan convergence (see the worked example)
 ---
 
 # Iterate Plan Review
@@ -33,7 +35,7 @@ state without the user needing to micromanage each round.
 ## When to Use
 
 - The user says "iterate the plan", "review the plan", "review like a PR",
-  "drive to ready-to-implement", "have GPT-5.5 review the plan", or
+  "drive to ready-to-implement", "have another model review the plan", or
   "converge the design".
 - A `plan.md` (or similar design doc) has just been substantially edited
   and needs sanity-checking before implementation begins.
@@ -42,13 +44,16 @@ state without the user needing to micromanage each round.
 - Privacy-, security-, or correctness-critical design proposals where
   silent assumptions are dangerous.
 
-**Do not stop after one round.** Stop only when the latest review returns:
+**Do not stop after one round.** Stop only when the latest review, a fresh
+pass on the current text, returns:
 
 1. **Zero HIGH-severity findings**, AND
-2. **Two or fewer MEDIUM-severity findings** (those final mediums are folded
-   in as polish without another review pass).
+2. **Zero MEDIUM-severity findings**.
 
-Hitting `OVERALL: READY-TO-IMPLEMENT` from the reviewer satisfies both.
+LOW findings that only polish wording may be folded in without another
+pass. A LOW finding that changes a locked constraint needs another pass.
+Any finding you absorb changes the plan, and changed text needs a fresh
+review: there is no allowance for unreviewed MEDIUM fixes.
 
 ## Inputs
 
@@ -93,10 +98,26 @@ If you genuinely want the end anchor included (rare — usually the next
 heading is a different section), revert to the inclusive range form
 `awk '/^## Wave 5/,/^## Brand decision/'` and document the deviation.
 
-### Step 1: Build the reviewer prompt
+### Step 1: Choose the reviewers and build the prompt
 
-The reviewer is a `code-review` task agent run on a strong model (default:
-`gpt-5.5`). The prompt template:
+**Choose the reviewer model and reasoning level for each run.** Base the
+choice on the plan's risk and size, and state the choice and the reason in
+the report. Do not hard-code a model name: models change, and the right one
+depends on the plan. Do not pick a weaker model only to save cost on a
+high-risk plan.
+
+**Keep the review independent.** The reviewer must not be the agent or
+model run that wrote the plan, and it gets the plan text, not the author's
+reasoning about it. A self-review is not a review pass.
+
+**Get more than one view of a new design.** For a new design (not a small
+revision), run two or more reviewers separately on the same slice, ideally
+from different model families or assistants. Then reconcile their findings
+against the actual code: read the code the plan depends on, and reject, with
+the evidence, any finding the code disproves. Absorb the rest in Step 4.
+Later passes may use one reviewer, unless the design changes a lot.
+
+The reviewer is a `code-review` task agent. The prompt template:
 
 ```
 You are reviewing the "<SECTION>" of a <one-line product description>.
@@ -117,7 +138,7 @@ Your task: review the block below. Look for:
    convenience over <safety property>">.
 
 Stop conditions:
-- Zero HIGH findings AND ≤2 MEDIUM findings → `OVERALL: READY-TO-IMPLEMENT`.
+- Zero HIGH and zero MEDIUM findings → `OVERALL: READY-TO-IMPLEMENT`.
 - Otherwise `OVERALL: NEEDS-REVISION` with numbered findings (severity
   HIGH/MEDIUM/LOW, ≤3 sentences each).
 
@@ -144,26 +165,26 @@ refuses or produces useless output. Always paste the real markdown.
 Use the `task` tool with:
 
 - `agent_type: code-review`
-- `model: gpt-5.5` (or stronger; do not downgrade to a faster model — the
-  whole point is high-signal architecture review)
-- `mode: sync` (the loop is sequential; nothing else is parallel to it)
-- `name: <plan-slug>-pass<N>`
-- `description: GPT-5.5 plan review pass <N>`
+- `model:` the model chosen in Step 1, with its reasoning level if the
+  runtime supports one. Record both.
+- `mode: sync` (the loop is sequential). For the first pass of a new
+  design, the separate reviewers may run in parallel.
+- `name: <plan-slug>-pass<N>` (add `-<reviewer>` when several run)
+- `description: Plan review pass <N>`
 - `prompt`: the template above.
 
 ### Step 3: Categorise the verdict
 
 Parse the reviewer output:
 
-- **`OVERALL: READY-TO-IMPLEMENT`** → proceed to Step 5b (absorb any
-  remaining MEDIUMs as inline polish), then Step 6. The stop condition
-  permits up to 2 MEDIUMs at convergence, but "permits" does not mean
-  "drops" — every MEDIUM still needs to land in the locked block or
-  the rationale trail before reporting.
-- **`OVERALL: NEEDS-REVISION`** with HIGH findings → must absorb every
-  HIGH; MEDIUM at agent discretion (default: absorb all). Continue to
-  Step 4.
-- **`OVERALL: NEEDS-REVISION`** with only MEDIUM/LOW → absorb anything
+- **`OVERALL: READY-TO-IMPLEMENT`** with no HIGH or MEDIUM findings → fold
+  in any wording-only LOWs (Step 5b), then Step 6.
+- **`OVERALL: READY-TO-IMPLEMENT`** but the list still has a MEDIUM or HIGH
+  finding → treat it as `NEEDS-REVISION`. The verdict and the list
+  disagree; the list wins.
+- **`OVERALL: NEEDS-REVISION`** with HIGH or MEDIUM findings → absorb every
+  one. Continue to Step 4.
+- **`OVERALL: NEEDS-REVISION`** with only LOW findings → absorb anything
   that reveals an implementation hole; defer pure stylistic notes.
   Continue to Step 4.
 
@@ -205,28 +226,27 @@ Do NOT carry forward the old question text in the reviewer prompt —
 keep the prompt focused on the current locked block. The questions live
 in the plan as rationale; the reviewer only needs the contract.
 
-### Step 5b: Final-medium absorption (only when READY-TO-IMPLEMENT)
+### Step 5b: Final polish (only when READY-TO-IMPLEMENT with no HIGH or MEDIUM)
 
-When the reviewer returns `OVERALL: READY-TO-IMPLEMENT` with one or two
-remaining MEDIUM findings, do NOT skip them — fold each one into the
-plan **without** triggering another review pass:
+When the reviewer returns `OVERALL: READY-TO-IMPLEMENT` with only LOW
+findings, do NOT skip them silently:
 
-- Add a numbered question (continuing the existing sequence) with the
-  finding and its binding decision, exactly as in Step 4.
-- If the finding tightens a locked-constraint bullet, update that
-  bullet in place.
-- File any test/ownership todos the finding implies.
+- Fold wording-only LOWs into the plan without another pass.
+- If a LOW tightens a locked-constraint bullet, update the bullet and run
+  one more pass, because the contract changed.
+- File any test/ownership todos a finding implies.
+- Record each deferred LOW and why in the rationale trail.
 
-The convergence stop condition exists because a strong reviewer's final
-MEDIUMs are reliably narrow polish items — they don't justify another
-full-context round-trip, but they are still real and must land in the
-contract. Dropping them silently negates the value of the loop.
+Earlier versions allowed up to two MEDIUM findings to be folded in without
+another pass. That left changed contract text unreviewed. Every MEDIUM now
+gets absorbed and re-reviewed.
 
 ### Step 6: Report
 
 When convergence is reached, summarise:
 
 - Pass count and finding count per pass.
+- The reviewer model(s) and reasoning level used in each pass, and why.
 - Final locked-constraint bullet count.
 - Total todos filed during the loop.
 - One-line description of the highest-severity finding from each pass
@@ -238,54 +258,57 @@ dependency order, beginning with the highest-priority unblocked todo).
 
 ## Stop conditions
 
-- ✅ Latest review = `OVERALL: READY-TO-IMPLEMENT` with ≤2 MEDIUMs left
-  (which are folded in as polish without another pass).
-- ⚠️  Same finding returns three rounds in a row despite being marked
-  resolved → stop, surface to user; either the resolution is wrong or
-  the reviewer has a persistent blind spot in this domain.
-- ⚠️  `MAX_PASSES` reached without convergence → stop, surface latest
-  verdict and the gap.
-- ⛔ User signals "good enough, ship it" → stop, save the verdict as a
-  checkpoint, do not silently continue.
+- **Done:** the latest fresh pass on the current text returned
+  `OVERALL: READY-TO-IMPLEMENT` with no HIGH or MEDIUM findings.
+- **Stop, ask the user:** the same finding returns three rounds in a row
+  despite being marked resolved. Either the resolution is wrong or the
+  reviewer has a persistent blind spot in this domain.
+- **Stop, report:** `MAX_PASSES` reached without convergence. Report the
+  latest verdict and the gap.
+- **Stop, save a checkpoint:** the user says "good enough, ship it". Record
+  the open findings with the verdict; do not report the plan as converged.
 
 ## Anti-patterns (do not do)
 
-- ❌ Sending the reviewer a literal placeholder like `%PLAN_CONTENT%` or
-  `{{plan}}` — always inline the actual content.
-- ❌ Reviewing the entire plan when a Locked-Constraints block exists.
+- Do not send the reviewer a literal placeholder like `%PLAN_CONTENT%` or
+  `{{plan}}`. Always inline the actual content.
+- Do not review the entire plan when a Locked-Constraints block exists.
   Once that block is the implementation contract, the questions section
   is rationale and not under review. Reviewing both produces noise.
-- ❌ Restarting question numbering between passes. The rationale trail
+- Do not restart question numbering between passes. The rationale trail
   is the whole audit value; preserve it.
-- ❌ Absorbing a HIGH finding without updating the locked block. Adding
+- Do not absorb a HIGH finding without updating the locked block. Adding
   Q42 to the question trail without changing the contract means the
   implementer will follow the (still-broken) locked block.
-- ❌ Downgrading the reviewer model to save tokens. The signal-to-noise
-  on this loop comes from a strong model; a fast model produces a
-  longer, lower-quality finding list that takes more rounds to converge.
-- ❌ Calling this "done" because the user is impatient. If HIGHs are
-  open, say so explicitly and let the user decide to override.
-- ❌ Running iterate-plan-review and iterate-pr-review in parallel on
+- Do not hard-code one reviewer model, or pick a weak one for a high-risk
+  plan to save cost. Choose the model and reasoning level per plan and say
+  why.
+- Do not let the plan's author review its own plan, or give the reviewer
+  the author's conclusions. That is not an independent pass.
+- Do not call this "done" because the user is impatient. If HIGH or MEDIUM
+  findings are open, say so explicitly and let the user decide to override.
+- Do not run iterate-plan-review and iterate-pr-review in parallel on
   the same change. Converge the design first, then implement, then
   drive the PR review.
 
 ## Worked example: 7-pass convergence
 
-Reference run: `jamesconsultingllc/anonymize` Wave-5 design (people
-tokenizer + folder watch + desktop diff viewer + support logging).
+An illustrative run on the design for one product release. Component names
+are left out; each row says what kind of change the pass forced.
 
 | Pass | Findings | Highest severity | Net change to locked block |
 | ---- | -------- | ---------------- | -------------------------- |
-| 1    | 12       | HIGH ×3          | First version of locked block created |
-| 2    | 12       | HIGH ×1          | SpanCollector hoisted to architecture bullet |
-| 3    | 9        | HIGH ×2          | Two-phase logger + log_salt added |
-| 4    | 6        | HIGH ×1          | Desktop crash fail-closed added |
-| 5    | 2        | HIGH ×2          | Manifest invocation sanitised; rule digests → HMAC |
-| 6    | 2        | HIGH ×1          | log_salt declared a secret; CLI literals fail-closed |
-| 7    | 2        | MEDIUM ×2 (no HIGH) | `path_hmac` not `path_sha256`; DEBUG excluded by default |
+| 1    | 12       | HIGH ×3          | First version of the locked block created |
+| 2    | 12       | HIGH ×1          | A shared component moved into the architecture rules |
+| 3    | 9        | HIGH ×2          | Logging design changed; a secret added |
+| 4    | 6        | HIGH ×1          | Crash handling made fail-closed |
+| 5    | 2        | HIGH ×2          | Input handling sanitized; stored hashes keyed |
+| 6    | 2        | HIGH ×1          | Secret handling and unknown input made fail-closed |
+| 7    | 2        | MEDIUM ×2 (no HIGH) | A hash name and a logging default corrected |
 
-Pass 7 returned `READY-TO-IMPLEMENT`. The two remaining MEDIUMs were
-folded in inline; an eighth pass was not required by the stop condition.
+Pass 7 returned `READY-TO-IMPLEMENT` with two MEDIUMs. That run folded them
+in without an eighth pass, as the skill then allowed. Under the current
+stop rule, an eighth pass would review those two changes.
 
 Notable patterns visible in the worked example:
 
@@ -294,16 +317,16 @@ Notable patterns visible in the worked example:
   the convergence signal).
 - HIGH findings landed in pass 5 and pass 6 — proof that "no HIGHs"
   cannot be assumed even after 4 passes. Run the loop to completion.
-- Reviewer caught two distinct privacy holes (rule-digest dictionary
-  attack; `log_salt` becoming a secret once it was used as an HMAC key)
-  that the author had not noticed across four prior passes. This is
-  the value the skill exists to deliver.
+- The reviewer caught two security holes (a guessable stored hash, and a
+  value that became a secret once it was used as a key) that the author
+  had not noticed across four earlier passes. This is the value the
+  skill exists to deliver.
 
 ## See also
 
-- [iterate-pr-review](../iterate-pr-review/SKILL.md) — same loop shape
+- [iterate-pr-review](https://github.com/jamesconsultingllc/gh-misc-tools/blob/main/agents/skills/iterate-pr-review/SKILL.md) — same loop shape
   applied to pull requests instead of plans. The PR-review skill is the
   parent pattern; this is the design-doc analog.
-- [apply-agent-instructions](../apply-agent-instructions/SKILL.md) —
+- [apply-agent-instructions](https://github.com/jamesconsultingllc/gh-misc-tools/blob/main/agents/skills/apply-agent-instructions/SKILL.md) —
   use first when bootstrapping a new repo so that the plan can cite a
   consistent AGENTS.md.

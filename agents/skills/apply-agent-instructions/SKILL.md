@@ -11,7 +11,7 @@ license: MIT
 compatibility: Requires gh CLI authenticated with access to jamesconsultingllc org repos.
 metadata:
   author: jamesconsultingllc
-  version: "1.0"
+  version: "1.1"
 ---
 
 # Apply Agent Instructions
@@ -94,7 +94,10 @@ Two cases to distinguish:
 
 ### Step 2: Pull Template Files from GitHub
 
-Download four files from the matching template repo's `main` branch:
+Download four files from the matching template repo. Use the repo's
+**default branch**, not a fixed name: `template-client` uses `develop`, the
+others use `main`. Read all four files from **one commit**, so they belong
+together:
 
 ```
 Owner: jamesconsultingllc
@@ -112,15 +115,24 @@ Use the GitHub MCP tools to read file contents from the template repo.
 If GitHub MCP tools are unavailable, fall back to `gh api` in the terminal:
 
 ```bash
-gh api "repos/jamesconsultingllc/template-{stack}/contents/{path}" \
-  -H "Accept: application/vnd.github.raw"
+repo="jamesconsultingllc/template-{stack}"
+# Without a full commit id, GitHub would answer with the newest files, so stop.
+if branch=$(gh api "repos/$repo" --jq .default_branch) && [ -n "$branch" ] &&
+   sha=$(gh api "repos/$repo/commits/$branch" --jq .sha) && [[ $sha =~ ^[0-9a-f]{40}$ ]]; then
+  gh api "repos/$repo/contents/{path}?ref=$sha" -H "Accept: application/vnd.github.raw"
+else
+  echo "BLOCKED: cannot read the commit of $repo; nothing was downloaded"; false
+fi
 ```
+
+If any of the four reads fails, stop and report it. Do not merge a partial
+set.
 
 #### Monorepo File Mapping
 
 For monorepos, the **root AGENTS.md and pointer files are still single, shared files** at the
-repository root (the shared-rules content is identical across all three template repos, so pull
-it from any one of the detected stacks — prefer `template-server` if present, otherwise the first
+repository root (the shared rules are meant to be identical across all three template repos, so
+pull them from one of the detected stacks — prefer `template-server` if present, otherwise the first
 detected stack).
 
 The `src/AGENTS.md` mapping changes: instead of a single `src/AGENTS.md`, write **one stack-specific
@@ -151,27 +163,35 @@ These are single-line pointers (`Read and follow AGENTS.md at the repository roo
 #### Root AGENTS.md (shared rules)
 
 This file contains universal rules that apply to ALL repos (vertical slices, BDD/TDD, security,
-observability, GitFlow, etc.).
+observability, branching, pull request review, etc.). Its sections change over time, so never
+compare against a fixed list of headings.
 
 - If missing → create from template
 - If exists → compare section-by-section:
-  1. Read both the existing file and the template
-  2. Identify sections by `## Heading` markers
-  3. List sections that are:
-     - **Missing** from the repo (present in template, absent in repo)
-     - **Modified** in the repo (heading exists but content differs)
-     - **Extra** in the repo (present in repo, absent in template — these are repo-specific)
+  1. Read both the existing file and the template file pulled in Step 2
+  2. List the template's `## ` headings, ignoring lines inside fenced code blocks. These are
+     the shared sections (see
+     [references/architecture.md](references/architecture.md#section-headings-for-merge-comparison))
+  3. Give each section one status:
+     - **Up to date**: the heading and the text match the template exactly
+     - **Missing**: in the template, absent in the repo
+     - **Different**: in both, but the text differs. Show the user the diff for that section.
+       It may be a local change to keep or an old copy to replace; the user decides
+     - **Custom**: in the repo, absent in the template. This is repo-specific content
+     - **Heading case differs**: matches a template heading only when letter case is ignored.
+       Ask which heading to keep
   4. Present a summary table to the user:
      ```
-     | Section | Status | Action |
-     |---------|--------|--------|
-     | Vertical Slice Implementation | ✅ Up to date | Skip |
-     | Security Requirements | ⚠️ Modified locally | Keep local |
-     | Session Management | ❌ Missing | Add from template |
-     | [Repo-specific section] | 🔵 Custom | Keep |
+     | Section                       | Status      | Proposed action                  |
+     |-------------------------------|-------------|----------------------------------|
+     | Vertical Slice Implementation | Up to date  | Skip                             |
+     | Security Requirements         | Different   | Keep local (replace if approved) |
+     | Session Management            | Missing     | Add from template                |
+     | Deployment Notes              | Custom      | Keep                             |
      ```
   5. Ask the user to approve the merge plan before making changes
-  6. Apply approved changes — append missing sections, preserve local modifications
+  6. Apply approved changes — add missing sections, keep custom sections where they are, and
+     keep local text in **Different** sections unless the user approved replacing it
 
 #### src/AGENTS.md (stack-specific rules)
 
@@ -188,29 +208,38 @@ client subproject, etc.
 After applying changes, show a summary:
 
 ```
-✅ Applied template-server instructions to E:\rajfinancial
+Applied template-server instructions to ~/src/my-api
 
-  AGENTS.md              — 2 sections added, 8 unchanged, 1 kept (custom)
-  src/AGENTS.md          — Created (new file)
-  CLAUDE.md              — Created (pointer)
-  .github/copilot-instructions.md — Already exists, skipped
+  AGENTS.md              : 2 sections added, 8 unchanged, 1 kept (custom)
+  src/AGENTS.md          : Created (new file)
+  CLAUDE.md              : Created (pointer)
+  .github/copilot-instructions.md : Already exists, skipped
 
-Run 'git diff' to review all changes before committing.
+Changes are staged, not committed. Review all of them before committing:
+  git status --short     (every changed and new file)
+  git diff --cached      (staged changes)
+  git diff               (changes not staged yet)
 ```
 
 Monorepo example:
 
 ```
-✅ Applied agent instruction templates (server+client) to E:\rajfinancial
+Applied agent instruction templates (server+client) to ~/src/my-app
 
-  AGENTS.md                       — 2 sections added, 8 unchanged, 1 kept (custom)
-  src/Api/AGENTS.md               — Created from template-server (new file)
-  src/Client/AGENTS.md            — 1 section added, 6 unchanged
-  CLAUDE.md                       — Created (pointer)
-  .github/copilot-instructions.md — Already exists, skipped
+  AGENTS.md                       : 2 sections added, 8 unchanged, 1 kept (custom)
+  src/Api/AGENTS.md               : Created from template-server (new file)
+  src/Client/AGENTS.md            : 1 section added, 6 unchanged
+  CLAUDE.md                       : Created (pointer)
+  .github/copilot-instructions.md : Already exists, skipped
 
-Run 'git diff' to review all changes before committing.
+Changes are staged, not committed. Review all of them before committing:
+  git status --short
+  git diff --cached
+  git diff
 ```
+
+Plain `git diff` shows only unstaged changes. Because this skill stages its changes, always show
+`git diff --cached` as well.
 
 ## Important Rules
 
@@ -218,5 +247,6 @@ Run 'git diff' to review all changes before committing.
 2. **Preserve repo-specific sections** — any heading not in the template is custom content; keep it
 3. **Ask before acting** — always show the merge plan and get user approval
 4. **One commit** — all changes should be committed together with message: `chore: apply {stack} agent instruction template` (for monorepos, use `chore: apply agent instruction templates ({stack1}+{stack2})`)
-5. **Don't commit automatically** — stage the changes and let the user review and commit
+5. **Don't commit automatically** — stage only the files this skill changed (`git add -- <path>...`,
+   never `git add -A`), and let the user review staged and unstaged changes and commit
 6. **Monorepos get per-subproject stack files** — never collapse multiple stacks into a single `src/AGENTS.md`; each subproject owns its own `AGENTS.md` matching its stack
