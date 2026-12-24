@@ -200,7 +200,8 @@ jobs:
         # commit id on every ref, so this package never has a version that
         # publish-rc or publish-stable ships (1.0.0-rc.3.g<commit>, not
         # 1.0.0-rc.3). Without that package the version is
-        # <VersionPrefix>-ci.<run number>. publish-rc and publish-stable below
+        # <VersionPrefix>-ci.<run number>, or the project's own <Version> or
+        # <PackageVersion> if it sets one. publish-rc and publish-stable below
         # produce the real signed packages.
         run: |
           dotnet pack "$PACKAGE_PROJECT" \
