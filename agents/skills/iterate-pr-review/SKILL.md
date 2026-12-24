@@ -436,8 +436,10 @@ Push only to the pull request's own branch. A matching commit does not
 prove which branch you are on: several branches can point at one commit,
 and a bare `git push` publishes whatever the current branch tracks. So
 both blocks read the PR's head repository and branch from GitHub and find a
-remote URL in the git config that points at that repository. Step 6b pushes
-to that URL with an explicit refspec. It never force-pushes. Fork PRs work
+remote URL in the git config that points at that repository. Step 6b saves
+the commit id it checks and pushes exactly that commit to that URL
+(`<sha>:refs/heads/<branch>`), so a commit made while it runs is never
+pushed. It never force-pushes. Fork PRs work
 when you may push to the fork: the blocks find a named remote for the fork,
 or the branch remote that `gh pr checkout` sets for a fork PR.
 
@@ -534,8 +536,10 @@ push_fix() {
   local pr_head head_branch head_repo target head vis now
   declare -F pr_target >/dev/null || { echo "BLOCKED: run Step 6a in this shell first. Nothing was pushed."; return 1; }
   pr_target || return 1
-  head=$(git rev-parse HEAD)
-  if [ "$(git rev-parse -q --verify HEAD^)" != "$pr_head" ] || [ -n "$(git status --porcelain -- "${files[@]}")" ]; then
+  # Every check below and the push use this commit id, not HEAD, which can move.
+  head=$(git rev-parse -q --verify 'HEAD^{commit}') || head=
+  if [ -z "$head" ] || [ "$(git rev-parse -q --verify "$head^")" != "$pr_head" ] ||
+     [ -n "$(git status --porcelain -- "${files[@]}")" ]; then
     echo "BLOCKED: HEAD must be one commit on top of PR $PR ($pr_head), with nothing left uncommitted in your files. Run Step 6a. Nothing was pushed."; return 1
   fi
   vis=$(gh api "repos/$OWNER/$REPO" --jq '.visibility // empty') || vis=
@@ -546,7 +550,7 @@ push_fix() {
         echo "BLOCKED: $OWNER/$REPO is $vis. Get an independent review of $head; only if it is clean, set REVIEWED_SHA=$head and run this block again. Nothing was pushed."; return 1; } ;;
     *) echo "BLOCKED: GitHub did not say whether $OWNER/$REPO is public. Nothing was pushed."; return 1 ;;
   esac
-  git push "$target" "HEAD:refs/heads/$head_branch" ||
+  git push "$target" "$head:refs/heads/$head_branch" ||
     { echo "BLOCKED: the push failed. The commit is only local. Fix the cause, then run this block again (run Step 6a first if the fix changed files)."; return 1; }
   for _ in 1 2 3 4 5; do
     now=$(gh pr view "$PR" --repo "$OWNER/$REPO" --json headRefOid -q .headRefOid)
@@ -741,6 +745,8 @@ This skill never merges. Merging is the owner's decision.
 - Do not add a `Co-authored-by:` trailer to any commit.
 - Do not stage with `git add -A` or `git add .`.
 - Do not push with a bare `git push` or with force.
+- Do not push `HEAD` or a branch name after testing or reviewing a commit:
+  push the commit id that was checked (`<sha>:refs/heads/<branch>`).
 - Do not push in a private repository before an independent review of
   exactly that commit is clean, and do not set `REVIEWED_SHA` before it.
 - Do not hardcode bot node IDs in `requestReviews` GraphQL mutations.
