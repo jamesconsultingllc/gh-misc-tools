@@ -389,5 +389,94 @@ Describe 'Add-AgentInstructions.ps1' {
                 [IO.File]::ReadAllText((Join-Path $target $path)) | Should -BeExactly $script:DefaultFiles[$path]
             }
         }
+
+        It 'refuses a folder in the repository that already is a link' {
+            $link = Join-Path $target '.github'
+            New-FolderLink -Path $link -Target $global:Outside
+            $r = Invoke-Installer @{ TargetRepo = $target; Template = 'client' }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match ([regex]::Escape($link) + ' is a link')
+            $r.Error | Should -Match 'Nothing was written'
+            Get-ChildItem -LiteralPath $global:Outside -Force | Should -BeNullOrEmpty
+            @(Get-ChildItem -LiteralPath $target -Force).Name | Should -Be @('.github')
+        }
+    }
+
+    # Windows marks folders synced by OneDrive and other cloud providers as
+    # reparse points that are not links. Any user can give an empty folder
+    # a third-party reparse tag, which looks the same to the script.
+    Context 'link detection' {
+        BeforeAll {
+            $ast = [Management.Automation.Language.Parser]::ParseFile($script:Installer, [ref]$null, [ref]$null)
+            $definition = $ast.Find({
+                    param($node)
+                    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Test-IsLink'
+                }, $true)
+            . ([scriptblock]::Create($definition.Extent.Text))
+
+            if ($IsWindows -and -not ('AgentTests.ReparseTag' -as [type])) {
+                Add-Type -TypeDefinition @'
+namespace AgentTests {
+    using System;
+    using System.ComponentModel;
+    using System.Runtime.InteropServices;
+    using Microsoft.Win32.SafeHandles;
+
+    public static class ReparseTag {
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool DeviceIoControl(SafeFileHandle handle, uint code, byte[] input, int inputSize, IntPtr output, int outputSize, out int returned, IntPtr overlapped);
+
+        // Gives an empty folder a third-party reparse tag with no data.
+        public static void Set(string folder) {
+            const uint WriteData = 0x2, WriteAttributes = 0x100, ShareAll = 7, OpenExisting = 3;
+            const uint BackupSemantics = 0x02000000, OpenReparsePoint = 0x00200000, SetReparsePoint = 0x000900A4;
+            using (var handle = CreateFileW(folder, WriteData | WriteAttributes, ShareAll, IntPtr.Zero, OpenExisting, BackupSemantics | OpenReparsePoint, IntPtr.Zero)) {
+                if (handle.IsInvalid) throw new Win32Exception();
+                // REPARSE_GUID_DATA_BUFFER: tag, data length 0, reserved, GUID.
+                var buffer = new byte[24];
+                BitConverter.GetBytes(0x00000123u).CopyTo(buffer, 0);
+                new Guid("6f0e7e5c-6a4a-4a9a-9a7c-2b1d5f3e8c11").ToByteArray().CopyTo(buffer, 8);
+                int returned;
+                if (!DeviceIoControl(handle, SetReparsePoint, buffer, buffer.Length, IntPtr.Zero, 0, out returned, IntPtr.Zero)) throw new Win32Exception();
+            }
+        }
+    }
+}
+'@
+            }
+        }
+
+        It 'accepts a folder marked as a reparse point that is not a link, such as a OneDrive folder' -Skip:(-not $IsWindows) {
+            $folder = Join-Path $TestDrive ('synced-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $folder | Out-Null
+            try {
+                [AgentTests.ReparseTag]::Set($folder)
+                [IO.DirectoryInfo]::new($folder).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) | Should -BeTrue
+
+                Test-IsLink $folder | Should -BeFalse
+            }
+            finally {
+                [IO.Directory]::Delete($folder)
+            }
+        }
+
+        It 'tells real folders, files and missing paths from real links' {
+            $folder = Join-Path $TestDrive ('real-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $folder | Out-Null
+            $file = Join-Path $folder 'file.txt'
+            [IO.File]::WriteAllText($file, "text`n")
+            $link = Join-Path $TestDrive ('link-' + [guid]::NewGuid().ToString('N'))
+            New-FolderLink -Path $link -Target $folder
+
+            Test-IsLink $folder | Should -BeFalse
+            Test-IsLink $file | Should -BeFalse
+            Test-IsLink (Join-Path $folder 'missing') | Should -BeFalse
+            Test-IsLink (Join-Path $folder 'missing' 'file.txt') | Should -BeFalse
+            Test-IsLink $link | Should -BeTrue
+        }
     }
 }
