@@ -623,10 +623,10 @@ git fetch origin
 git worktree add -b hotfix/2.0.1 ../myrepo-hotfix-2.0.1 origin/main
 cd ../myrepo-hotfix-2.0.1 || exit 1
 # Fix with tests, commit, then bump the version file ($VERSION_FILE, as in the
-# release steps) to 2.0.1 in its own commit.
-# Test the final head. In a private repository, also get its independent review
-# (see Review Gates by Visibility). Then push exactly that commit:
+# release steps) to 2.0.1 in its own commit. Then save the final head:
 head=$(git rev-parse HEAD)
+# Test $head. In a private repository, also get its independent review (see
+# Review Gates by Visibility). Then push exactly that commit:
 git push origin "${head}:refs/heads/hotfix/2.0.1" &&
   git branch --set-upstream-to=origin/hotfix/2.0.1
 gh pr create --base main --head hotfix/2.0.1 --title "Hotfix 2.0.1" \
