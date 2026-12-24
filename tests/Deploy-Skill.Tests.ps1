@@ -557,6 +557,57 @@ Describe 'Deploy-Skill.ps1' {
             [IO.File]::ReadAllText((Join-Path $global:AppearingSkill 'SKILL.md')) | Should -BeExactly "someone else's skill`n"
             Get-Leftover $repo | Should -BeNullOrEmpty
         }
+
+        It 'leaves alone an installed skill that another process replaced after the plan was made' {
+            foreach ($root in '.github/skills', '.claude/skills') { Write-Tree (Join-Path $repo $root $script:Skill) ([ordered]@{ 'SKILL.md' = "old`n" }) }
+            Set-SkillSource
+            $global:Replaced = Join-Path $repo '.claude' 'skills' $script:Skill
+            Mock Rename-Item { Microsoft.PowerShell.Management\Rename-Item -LiteralPath $LiteralPath -NewName $NewName }
+            Mock Rename-Item {
+                Microsoft.PowerShell.Management\Rename-Item -LiteralPath $LiteralPath -NewName $NewName
+                [IO.Directory]::Delete($global:Replaced, $true)
+                [void][IO.Directory]::CreateDirectory($global:Replaced)
+                [IO.File]::WriteAllText((Join-Path $global:Replaced 'SKILL.md'), "someone else's skill`n")
+            } -ParameterFilter { $NewName -eq 'my-skill' -and $LiteralPath -match '[\\/]\.github[\\/]skills[\\/]\.my-skill\.new-' }
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match ([regex]::Escape($global:Replaced) + ' changed after the plan was made\. It was left as it is')
+            $r.Error | Should -Match 'put back as it was'
+            (Read-Tree $global:Replaced).Keys | Should -Be @('SKILL.md')
+            [IO.File]::ReadAllText((Join-Path $global:Replaced 'SKILL.md')) | Should -BeExactly "someone else's skill`n"
+            [IO.File]::ReadAllText((Join-Path $repo '.github/skills' $script:Skill 'SKILL.md')) | Should -BeExactly "old`n"
+            Get-Leftover $repo | Should -BeNullOrEmpty
+            Join-Path $repo '.agents' | Should -Not -Exist
+        }
+
+        It 'leaves alone a skill that another process installed after this run swapped its copy in' {
+            Write-Tree (Join-Path $repo '.github/skills' $script:Skill) ([ordered]@{ 'SKILL.md' = "old`n" })
+            Set-SkillSource
+            $global:Replaced = Join-Path $repo '.github' 'skills' $script:Skill
+            Mock Rename-Item { Microsoft.PowerShell.Management\Rename-Item -LiteralPath $LiteralPath -NewName $NewName }
+            Mock Rename-Item {
+                [IO.Directory]::Delete($global:Replaced, $true)
+                [void][IO.Directory]::CreateDirectory($global:Replaced)
+                [IO.File]::WriteAllText((Join-Path $global:Replaced 'SKILL.md'), "someone else's skill`n")
+                throw 'simulated write failure'
+            } -ParameterFilter { $NewName -eq 'my-skill' -and $LiteralPath -match '[\\/]\.claude[\\/]skills[\\/]\.my-skill\.new-' }
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match ('Could not restore ' + [regex]::Escape($global:Replaced) + ': ' +
+                [regex]::Escape($global:Replaced) + ' was replaced after this run installed it\. It was left as it is')
+            $r.Error | Should -Match ('The copy from before this run is at ' +
+                [regex]::Escape((Join-Path $repo '.github' 'skills')) + '[\\/]\.my-skill\.old-[0-9a-f]{12}')
+            $r.Error | Should -Match 'could not be restored'
+            [IO.File]::ReadAllText((Join-Path $global:Replaced 'SKILL.md')) | Should -BeExactly "someone else's skill`n"
+            $old = @(Get-Leftover $repo)
+            $old.Count | Should -Be 1
+            $old[0].Name | Should -Match '^\.my-skill\.old-[0-9a-f]{12}$'
+            [IO.File]::ReadAllText((Join-Path $old[0].FullName 'SKILL.md')) | Should -BeExactly "old`n"
+            Join-Path $repo '.claude' | Should -Not -Exist
+            Join-Path $repo '.agents' | Should -Not -Exist
+        }
     }
 
     Context 'repository folder that becomes a link' {

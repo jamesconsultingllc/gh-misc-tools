@@ -70,9 +70,11 @@ Forwarded through to `agents/skills/Deploy-Skill.ps1`:
 4. The complete skill is written next to each install folder, then swapped
    in. Files that were removed upstream are removed. On macOS and Linux,
    files git records as executable get the executable bit, and a changed
-   bit counts as a change. A folder that appears at the install path in the
-   meantime is left alone. If any step fails, every folder is put back as
-   it was, and anything that cannot be put back is named in the error.
+   bit counts as a change. An install folder that appears, or whose files
+   change, after the plan was made is left alone, and so is one that
+   replaces this install's copy before a rollback. If any step fails,
+   every folder is put back as it was, and anything that cannot be put
+   back is named in the error.
 
 A repository install refuses to write through links. You may pass a linked
 repository folder: the install uses the real folder it points to.
@@ -82,8 +84,8 @@ before it writes, swaps, rolls back or removes a previous copy, the install
 checks that each install folder still leads where it did when the plan was
 made, and stops if a folder on that path is gone, has become a link, or is
 a link that now points elsewhere. PowerShell cannot hold a folder open, so
-a folder swapped for a link between a check and the write right after it
-is not caught.
+a folder swapped for a link or replaced between a check and the write
+right after it is not caught.
 
 Exit codes: `0` installed or already up to date, `1` failed (nothing
 changed, unless the error names something it could not put back), `2`

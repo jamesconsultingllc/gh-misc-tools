@@ -10,9 +10,11 @@
       2. List the skill's files in one call and check every path.
       3. Download every file and check its size and git hash.
       4. Write the complete skill next to each install folder, then swap it
-         in. A folder that appears at the install path in the meantime is
-         left alone. If any step fails, every install folder is put back as
-         it was, and anything that cannot be put back is named in the error.
+         in. An install folder that appears, or whose files change, after
+         the plan was made is left alone, and so is one that replaces this
+         run's copy before a rollback. If any step fails, every install
+         folder is put back as it was, and anything that cannot be put back
+         is named in the error.
 
     A repository install refuses to write through links. You may pass a
     linked repository folder: the script uses the real folder it points to.
@@ -24,8 +26,8 @@
     leads where it did when the plan was made, from the root of the drive
     down, and stops if a folder on that path is gone, has become a link,
     or is a link that now points elsewhere. PowerShell cannot hold a folder
-    open, so a folder swapped for a link between a check and the write
-    right after it is not caught.
+    open, so a folder swapped for a link or replaced between a check and
+    the write right after it is not caught.
 
     The whole skill folder is replaced, so files removed upstream are removed
     here too. On macOS and Linux, files git records as executable get the
@@ -281,11 +283,29 @@ function Get-InstalledFile {
     return $map
 }
 
+# True if Folder is still a real folder holding exactly Expected, a map
+# from Get-InstalledFile or the download. Used right before this run moves
+# or deletes an install folder, so a copy someone else put there is kept.
+function Test-SameInstall {
+    param([string]$Folder, $Expected)
+    try {
+        $item = Get-Item -LiteralPath $Folder -Force
+        if (-not $item.PSIsContainer -or (Test-IsLink $item)) { return $false }
+        $now = Get-InstalledFile -Folder $Folder
+    }
+    catch { return $false }
+    if ($now.Count -ne $Expected.Count) { return $false }
+    foreach ($key in $Expected.Keys) {
+        if (-not $now.ContainsKey($key) -or $now[$key] -ne $Expected[$key]) { return $false }
+    }
+    return $true
+}
+
 # Puts every target back, last one first, and removes the folders this run
 # created for it. Each step checks the target's path first. Returns $false
 # if anything could not be put back; each such item is named on stderr.
 function Undo-Install {
-    param($Targets)
+    param($Targets, $Wanted)
     $ok = $true
     for ($i = $Targets.Count - 1; $i -ge 0; $i--) {
         $t = $Targets[$i]
@@ -293,6 +313,10 @@ function Undo-Install {
             try {
                 Assert-Destination $t
                 if ($t.State -eq 'swapped') {
+                    if (-not (Test-SameInstall $t.Final $Wanted)) {
+                        throw "$($t.Final) was replaced after this run installed it. It was left as it is." +
+                            $(if ($t.HadOld) { " The copy from before this run is at $($t.Old)." } else { '' })
+                    }
                     Remove-Item -LiteralPath $t.Final -Recurse -Force
                     $t.State = if ($t.HadOld) { 'moved-old' } else { 'staged' }
                 }
@@ -476,7 +500,7 @@ try {
             Final = $final; Leaf = $SkillName
             New = Join-Path $parent ".$SkillName.new-$id"; Old = Join-Path $parent ".$SkillName.old-$id"
             Created = [Collections.Generic.List[string]]::new()
-            HadOld = $false; Added = @(); Changed = @(); Removed = @(); Unchanged = $false
+            HadOld = $false; Seen = $null; Added = @(); Changed = @(); Removed = @(); Unchanged = $false
             State = 'planned'
         }
         Assert-Destination $t
@@ -505,6 +529,7 @@ try {
             foreach ($key in $existing.Keys) { if (-not $wanted.ContainsKey($key)) { $removed += $key } }
         }
         $t.HadOld = $null -ne $existing
+        $t.Seen = $existing
         $t.Added = $added; $t.Changed = $changed; $t.Removed = $removed
         $t.Unchanged = $t.HadOld -and ($added.Count + $changed.Count + $removed.Count) -eq 0
         $t
@@ -544,6 +569,8 @@ try {
         foreach ($t in $toInstall) {
             Assert-Destination $t
             if ($t.HadOld) {
+                # Move aside only the copy that was planned against.
+                if (-not (Test-SameInstall $t.Final $t.Seen)) { throw "$($t.Final) changed after the plan was made. It was left as it is." }
                 Rename-Item -LiteralPath $t.Final -NewName (Split-Path -Leaf $t.Old)
                 $t.State = 'moved-old'
             }
@@ -559,7 +586,7 @@ try {
     }
     catch {
         Write-Failure "Install failed: $($_.Exception.Message)"
-        if (Undo-Install -Targets $toInstall) {
+        if (Undo-Install -Targets $toInstall -Wanted $wanted) {
             Write-Failure 'Every install folder was put back as it was.'
         }
         else {
