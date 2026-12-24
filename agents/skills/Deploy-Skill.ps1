@@ -314,24 +314,29 @@ function Undo-Install {
                 Assert-Destination $t
                 # This run's staged copy goes first, so a failed restore
                 # below cannot leave it behind to load as a second skill.
-                if (Test-Path -LiteralPath $t.New) { Remove-Item -LiteralPath $t.New -Recurse -Force }
+                # Failing to remove it must not stop the restore.
+                if (Test-Path -LiteralPath $t.New) {
+                    try { Remove-Item -LiteralPath $t.New -Recurse -Force }
+                    catch {
+                        $ok = $false
+                        Write-Failure "Could not remove this run's staged copy $($t.New): $($_.Exception.Message)"
+                    }
+                }
                 if ($t.State -eq 'swapped') {
                     if (-not (Test-SameInstall $t.Final $t.Mine)) {
-                        throw "$($t.Final) was replaced after this run installed it. It was left as it is." +
-                            $(if ($t.HadOld) { " The copy from before this run is at $($t.Old)." } else { '' })
+                        throw "$($t.Final) was replaced after this run installed it. It was left as it is."
                     }
                     Remove-Item -LiteralPath $t.Final -Recurse -Force
                     $t.State = if ($t.HadOld) { 'moved-old' } else { 'staged' }
                 }
-                if ($t.State -eq 'moved-old') {
-                    try { Rename-Item -LiteralPath $t.Old -NewName $t.Leaf }
-                    catch { throw "$($_.Exception.Message) The copy from before this run is at $($t.Old)." }
-                }
+                if ($t.State -eq 'moved-old') { Rename-Item -LiteralPath $t.Old -NewName $t.Leaf }
                 $t.State = 'planned'
             }
             catch {
                 $ok = $false
-                Write-Failure "Could not restore $($t.Final): $($_.Exception.Message)"
+                $msg = "Could not restore $($t.Final): $($_.Exception.Message)"
+                if ($t.HadOld -and $t.State -in 'swapped', 'moved-old') { $msg += " The copy from before this run is at $($t.Old)." }
+                Write-Failure $msg
             }
         }
         for ($j = $t.Created.Count - 1; $j -ge 0; $j--) {

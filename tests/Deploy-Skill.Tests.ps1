@@ -580,6 +580,27 @@ Describe 'Deploy-Skill.ps1' {
             [IO.File]::ReadAllText((Join-Path $old[0].FullName 'SKILL.md')) | Should -BeExactly "old`n"
         }
 
+        It 'puts the previous copy back even when its staged copy cannot be removed' {
+            Write-Tree (Join-Path $repo '.github/skills' $script:Skill) ([ordered]@{ 'SKILL.md' = "old`n" })
+            Set-SkillSource
+            Mock Rename-Item { Microsoft.PowerShell.Management\Rename-Item -LiteralPath $LiteralPath -NewName $NewName }
+            Mock Rename-Item { throw 'simulated write failure' } -ParameterFilter {
+                $NewName -eq 'my-skill' -and $LiteralPath -match '\.my-skill\.new-'
+            }
+            Mock Remove-Item { Microsoft.PowerShell.Management\Remove-Item @PesterBoundParameters }
+            Mock Remove-Item { throw 'simulated remove failure' } -ParameterFilter { $LiteralPath -match '\.my-skill\.new-' }
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo; Agent = 'copilot' }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match ('Could not remove this run''s staged copy ' +
+                [regex]::Escape((Join-Path $repo '.github' 'skills')) + '[\\/]\.my-skill\.new-[0-9a-f]{12}: simulated remove failure')
+            $r.Error | Should -Match 'could not be restored'
+            [IO.File]::ReadAllText((Join-Path $repo '.github/skills' $script:Skill 'SKILL.md')) | Should -BeExactly "old`n"
+            $left = @(Get-Leftover $repo)
+            $left.Count | Should -Be 1
+            $left[0].Name | Should -Match '^\.my-skill\.new-[0-9a-f]{12}$'
+        }
+
         It 'leaves alone an installed skill that another process replaced after the plan was made' {
             foreach ($root in '.github/skills', '.claude/skills') { Write-Tree (Join-Path $repo $root $script:Skill) ([ordered]@{ 'SKILL.md' = "old`n" }) }
             Set-SkillSource
