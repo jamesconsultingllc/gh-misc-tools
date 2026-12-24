@@ -27,13 +27,17 @@ USAGE
 SUBCOMMANDS
   deploy-skill <SkillName> [-TargetRepoPath <path>] [-Agent copilot|claude|neutral|all]
                            [-SourceOwner <owner>] [-SourceRepo <repo>] [-Ref <ref>]
-      Install one agent skill. Defaults to a global per-user install
-      (~/.copilot/skills, ~/.claude/skills, ~/.agents/skills) when
-      -TargetRepoPath is omitted.
+      Install one agent skill, with every file from one commit. Leave out
+      -TargetRepoPath for a per-user install (~/.copilot/skills,
+      ~/.claude/skills, ~/.agents/skills). A blank -TargetRepoPath is an
+      error. Exit codes: 0 installed or up to date, 1 failed (nothing
+      changed, unless the error names what it could not put back),
+      2 invalid arguments (a parameter with no value exits with 1).
 
   deploy-all [args...]
       Run deploy-skill for every skill under agents/skills/. All extra
-      arguments forward to each invocation (e.g. -Agent copilot).
+      arguments forward to each invocation (e.g. -Agent copilot). Stops at
+      the first skill that fails and exits with its code.
 
   list
       List available skill names.
@@ -48,6 +52,10 @@ EXAMPLES
   gh misc-tools deploy-skill iterate-pr-review -TargetRepoPath ~/repos/myrepo
   gh misc-tools deploy-all -Agent copilot
 
+REQUIREMENTS
+  PowerShell 7.2 or later as pwsh on PATH. Deploy-Skill.ps1 stops with
+  exit code 1 and says so on an older version.
+
 UPDATING
   gh extension upgrade gh-misc-tools
 EOF
@@ -55,7 +63,7 @@ EOF
 
 require_pwsh() {
     if ! command -v pwsh >/dev/null 2>&1; then
-        echo "error: 'pwsh' (PowerShell 7+) is required but not on PATH." >&2
+        echo "error: 'pwsh' (PowerShell 7.2 or later) is required but not on PATH." >&2
         echo "  install: https://learn.microsoft.com/powershell/scripting/install/installing-powershell" >&2
         exit 127
     fi

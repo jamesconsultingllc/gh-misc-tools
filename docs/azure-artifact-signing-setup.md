@@ -64,7 +64,9 @@ ADO → **Project settings** → **Service connections** → **New service conne
 - Subscription: the one containing your Code Signing Account.
 - Resource group: optional but recommended (scopes the SP tighter).
 - Name: e.g. `myorg-azure-signing`.
-- Grant access permission to all pipelines: ✅ (or scope per-pipeline).
+- Grant access permission to all pipelines: **off**. Authorize only the pipeline that signs: open the
+  connection's **Security** page and add that pipeline under **Pipeline permissions**. Then add a
+  **Branch control** check under **Approvals and checks** so only your release branches can use it.
 
 ADO auto-creates an Entra **app registration** in your tenant and federates it to ADO via OIDC.
 
@@ -163,24 +165,38 @@ After your `dotnet pack` step:
 
 Optionally set `env: { CI: 'true' }` on the build step so MSBuild's `ContinuousIntegrationBuild` flag activates and the produced nupkg has deterministic, normalized source paths.
 
+> **Check `.nupkg` support before you rely on this task.** The task's Marketplace page shows
+> examples for `.dll`, `.exe` and `.msix` files. The GitHub action's README shows the same types and
+> ClickOnce. Neither page lists NuGet packages, which use a different signature format. This guide
+> could not confirm that the task signs `.nupkg` files. Sign one package, then run
+> `dotnet nuget verify` on it (see [Verification](#verification)). If it is not signed, use
+> Microsoft's Sign CLI instead, as the library template does (see **Local signing** below for the
+> version and switches).
+
 ---
 
 ## Notes & Gotchas
 
 - **`.snupkg` symbol packages cannot be signed.** No tool supports it. NuGet.org accepts an unsigned `.snupkg` next to a signed `.nupkg`.
-- **Build agent must be Windows.** Every Azure code-signing client (`ArtifactSigning` task, `dotnet sign`, AzureSignTool, NuGetKeyVaultSignTool) calls Windows-only APIs (`SetDllDirectoryW`, `kernel32.dll`) and crashes on macOS/Linux. Use `vmImage: 'windows-latest'` (or `windows-2022`).
+- **Build agent must be Windows.** Every Azure code-signing client (`ArtifactSigning` task, the Sign CLI, AzureSignTool, NuGetKeyVaultSignTool) calls Windows-only APIs (`SetDllDirectoryW`, `kernel32.dll`) and crashes on macOS/Linux. Use `vmImage: 'windows-latest'` (or `windows-2022`).
 - **Endpoint vs. account region.** If the account is later moved or recreated in another region, update `Endpoint:` to match.
 - **Rollback.** If the new task fails in CI, `git revert` the pipeline commit. Other build changes are independent.
 - **ADO service connection ID ≠ App ID.** The GUID at the end of the federated-credential subject identifier is the credential ID. Use **Manage App registration** to find the actual Application (client) ID.
-- **Local signing.** Not possible from macOS/Linux. To sign locally, on Windows:
+- **Local signing.** Not possible from macOS/Linux. To sign locally, on Windows, use Microsoft's
+  Sign CLI (<https://github.com/dotnet/sign>). It has no stable release yet, so install an exact
+  Microsoft build. It needs the .NET 10 runtime.
   ```pwsh
-  dotnet tool install --global sign --prerelease
-  sign code trusted-signing <package.nupkg> `
-    --trusted-signing-account <account-name> `
-    --certificate-profile <profile-name> `
-    --endpoint https://<region>.codesigning.azure.net/
+  dotnet tool install --global sign --version 0.9.1-beta.26608.1
+  sign code artifact-signing <package.nupkg> `
+    --artifact-signing-endpoint https://<region>.codesigning.azure.net/ `
+    --artifact-signing-account <account-name> `
+    --artifact-signing-certificate-profile <profile-name>
   ```
   The user running the command needs the same `Artifact Signing Certificate Profile Signer` role.
+  Never install `sign` without an exact `--version`: the stable `sign` 1.x package on nuget.org is a
+  different author's tool, and `--prerelease` alone also resolves to it because 1.x is the highest
+  version. The older `code trusted-signing` command is marked obsolete in this build; use
+  `code artifact-signing`.
 
 ---
 
@@ -198,45 +214,89 @@ Expected output includes the publisher subject (e.g. `CN=<Your Org>, O=<Your Org
 
 ## GitHub Actions Equivalent
 
-For repos that build on GHA instead of ADO, the same flow uses the [`azure/trusted-signing-action`](https://github.com/Azure/trusted-signing-action) (still under that name as of writing) on `windows-latest`, authenticating via `azure/login` with OIDC federation. RBAC grant on the cert profile is identical.
+For repos that build on GitHub Actions instead of ADO, run the signing job on Windows and sign in
+with `azure/login` over OIDC. The RBAC grant on the certificate profile is the same.
+
+- **NuGet packages:** use Microsoft's Sign CLI, as the
+  [library template](../agents/templates/library-nuget/README.md) does.
+- **Windows program files** (`.dll`, `.exe`, `.msix`, ClickOnce): Microsoft's
+  [`Azure/artifact-signing-action`](https://github.com/Azure/artifact-signing-action) (formerly
+  `azure/trusted-signing-action`). Its README shows these types and does not list `.nupkg` files;
+  see the note under [What to add](#what-to-add).
+
+Every action is pinned to the full commit of a release, read from the GitHub API:
 
 ```yaml
 permissions:
-  id-token: write
   contents: read
 
 jobs:
   sign:
     runs-on: windows-latest
+    environment: release      # protected: its deployment rules decide which refs can sign
+    permissions:
+      id-token: write         # only the signing job gets an OIDC token
+      contents: read
+    env:
+      SIGN_CLI_VERSION: 0.9.1-beta.26608.1   # exact Microsoft build, see Local signing
     steps:
-      - uses: actions/checkout@v4
-      # ... build + pack ...
-      - uses: azure/login@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x   # the Sign CLI runs on .NET 10
+      # ... build + pack into ./artifacts ...
+      - uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - uses: azure/trusted-signing-action@v0.5.1
+
+      # NuGet packages: Microsoft's Sign CLI.
+      - name: Sign .nupkg files
+        shell: pwsh
+        env:
+          SIGNING_ENDPOINT: https://<region>.codesigning.azure.net/
+          SIGNING_ACCOUNT: <account>
+          SIGNING_PROFILE: <profile>
+        run: |
+          dotnet tool install sign --version "$env:SIGN_CLI_VERSION" --tool-path "$env:RUNNER_TEMP\tools"
+          & "$env:RUNNER_TEMP\tools\sign.exe" code artifact-signing `
+            --artifact-signing-endpoint "$env:SIGNING_ENDPOINT" `
+            --artifact-signing-account "$env:SIGNING_ACCOUNT" `
+            --artifact-signing-certificate-profile "$env:SIGNING_PROFILE" `
+            --base-directory "$(Get-Location)\artifacts" `
+            "*.nupkg"
+          if ($LASTEXITCODE -ne 0) { throw "Signing failed with exit code $LASTEXITCODE." }
+
+      # Windows program files: Microsoft's action.
+      - uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
           endpoint: https://<region>.codesigning.azure.net/
-          trusted-signing-account-name: <account>
+          signing-account-name: <account>
           certificate-profile-name: <profile>
-          files-folder: ${{ github.workspace }}
-          files-folder-filter: nupkg
+          files-folder: ${{ github.workspace }}\publish
+          files-folder-filter: dll,exe
           files-folder-recurse: true
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
 ```
 
-The "secrets" here are just identifiers (not credentials) — auth is OIDC. Federate the GH `repo:owner/name:ref:...` subject on the same Entra app.
+The `vars` values here are identifiers, not credentials: sign-in uses OIDC. On the same Entra app,
+federate the environment subject `repo:OWNER/REPO:environment:release`, and protect that environment
+with deployment branch and tag rules. Do not federate a branch subject (`repo:OWNER/REPO:ref:...`):
+any workflow that runs on that branch could then sign.
 
 ---
 
 ## References
 
-- Artifact Signing overview: <https://learn.microsoft.com/azure/trusted-signing/overview>
-- Quickstart: <https://learn.microsoft.com/azure/trusted-signing/quickstart>
+- Artifact Signing overview: <https://learn.microsoft.com/azure/artifact-signing/overview>
+- Quickstart: <https://learn.microsoft.com/azure/artifact-signing/quickstart>
+- Signing integrations: <https://learn.microsoft.com/azure/artifact-signing/how-to-signing-integrations>
 - ADO task: <https://marketplace.visualstudio.com/items?itemName=VisualStudioClient.ArtifactSigning>
-- GH Action: <https://github.com/Azure/trusted-signing-action>
+- GitHub action: <https://github.com/Azure/artifact-signing-action>
+- Sign CLI: <https://github.com/dotnet/sign>
 - ADO workload identity federation: <https://learn.microsoft.com/azure/devops/pipelines/library/connect-to-azure>

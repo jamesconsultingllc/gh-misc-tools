@@ -8,8 +8,9 @@
 gh extension install jamesconsultingllc/gh-misc-tools
 ```
 
-Requires [PowerShell 7+](https://learn.microsoft.com/powershell/scripting/install/installing-powershell)
-on PATH (the underlying skill deployer is `pwsh`-based).
+Requires [PowerShell 7.2 or later](https://learn.microsoft.com/powershell/scripting/install/installing-powershell)
+on PATH as `pwsh` (the underlying skill deployer is PowerShell-based). On an
+older version the deployer stops with a message and exit code `1`.
 
 The `gh misc-tools` dispatcher itself is a Bash script, so on **Windows**
 you'll need a Bash environment such as **WSL** or **Git Bash** for
@@ -54,11 +55,43 @@ Forwarded through to `agents/skills/Deploy-Skill.ps1`:
 
 | Flag | Purpose |
 |------|---------|
-| `-TargetRepoPath <path>` | Install into a specific repo instead of globally |
+| `-TargetRepoPath <path>` | Install into a specific repo instead of per user. A blank value is an error; leave the flag out for a per-user install |
 | `-Agent copilot\|claude\|neutral\|all` | Scope to one agent convention (default: `all`) |
 | `-SourceOwner <owner>` | Override source GitHub owner (default: `jamesconsultingllc`) |
 | `-SourceRepo <repo>` | Override source repo (default: `gh-misc-tools`) |
 | `-Ref <branch\|tag\|sha>` | Pin to a specific git ref (default: `main`) |
+
+### How an install works
+
+1. `-Ref` is resolved to one commit. Every file comes from that commit.
+2. The skill's file list is read in one call. Any unsafe path, link or
+   submodule stops the install.
+3. Every file is downloaded and checked against its size and git hash.
+4. The complete skill is written next to each install folder, then swapped
+   in. Files that were removed upstream are removed. On macOS and Linux,
+   files git records as executable get the executable bit, and a changed
+   bit counts as a change. An install folder that appears, or whose files
+   change, after the plan was made is left alone, and so is one that
+   replaces this install's copy before a rollback. If any step fails,
+   every folder is put back as it was, and anything that cannot be put
+   back is named in the error.
+
+A repository install refuses to write through links. You may pass a linked
+repository folder: the install uses the real folder it points to.
+Per-user folders may be links; two that are one folder through a link (such
+as `~/.claude/skills` linked to `~/.agents/skills`) get one install. Right
+before it writes, swaps, rolls back or removes a previous copy, the install
+checks that each install folder still leads where it did when the plan was
+made, and stops if a folder on that path is gone, has become a link, or is
+a link that now points elsewhere. PowerShell cannot hold a folder open, so
+a folder swapped for a link or replaced between a check and the write
+right after it is not caught.
+
+Exit codes: `0` installed or already up to date, `1` failed (nothing
+changed, unless the error names something it could not put back), `2`
+invalid arguments, with nothing read or written. A parameter given with no
+value is rejected by PowerShell before the install starts, and exits with
+`1`. `deploy-all` stops at the first skill that fails.
 
 ## Available Skills
 
