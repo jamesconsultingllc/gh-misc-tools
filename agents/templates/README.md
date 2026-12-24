@@ -211,7 +211,9 @@ request. Start from the fetched tip of that repo's default branch
 (`template-client` uses `develop`; the others use `main`):
 
 ```powershell
-# Stop at the first failed command (needs PowerShell 7.3 or later).
+# Stop at the first failed command. Before PowerShell 7.4, a failed git or gh
+# command does not stop the commands after it, so older versions stop here.
+if ($PSVersionTable.PSVersion -lt [version]'7.4') { throw "Needs PowerShell 7.4 or later; this is $($PSVersionTable.PSVersion). Nothing was run." }
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $branch = 'docs/update-client-rules'
@@ -223,9 +225,11 @@ if (-not $base) { throw 'GitHub did not return the default branch.' }
 git switch -c $branch "origin/$base"
 ```
 
-Edit `src/AGENTS.md`. Then commit, and push the new branch by name:
+Edit `src/AGENTS.md`. Then, in the same session, commit and push the new
+branch by name:
 
 ```powershell
+if ($PSVersionTable.PSVersion -lt [version]'7.4') { throw "Needs PowerShell 7.4 or later; this is $($PSVersionTable.PSVersion). Nothing was committed." }
 if ((git branch --show-current) -ne $branch) { throw "Not on $branch. Nothing was committed." }
 git add -- src/AGENTS.md
 git commit -m "docs: update client instructions"
