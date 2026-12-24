@@ -745,7 +745,7 @@ Describe 'Deploy-Skill.ps1' {
         }
 
         It 'does not roll back through .github/skills after it became a link, and says so' {
-            New-Item -ItemType Directory -Path (Join-Path $repo '.github' 'skills') -Force | Out-Null
+            Write-Tree (Join-Path $repo '.github/skills' $script:Skill) ([ordered]@{ 'SKILL.md' = "old`n" })
             Write-Tree (Join-Path $global:Outside $script:Skill) ([ordered]@{ 'SKILL.md' = "not ours`n" })
             Set-SkillSource
             Mock Rename-Item { Microsoft.PowerShell.Management\Rename-Item -LiteralPath $LiteralPath -NewName $NewName }
@@ -759,9 +759,15 @@ Describe 'Deploy-Skill.ps1' {
             $r.ExitCode | Should -Be 1
             $r.Error | Should -Match ('Could not restore ' + [regex]::Escape((Join-Path $repo '.github' 'skills' $script:Skill)) +
                 ': ' + [regex]::Escape((Join-Path $repo '.github' 'skills')) + ' leads to ' + [regex]::Escape($global:Outside))
+            $r.Error | Should -Match ('The copy from before this run is still in the folder that was at ' +
+                [regex]::Escape((Join-Path $repo '.github' 'skills')) + ' when the install started')
+            $r.Error | Should -Not -Match 'The copy from before this run is at '
             $r.Error | Should -Match 'could not be restored'
             [IO.File]::ReadAllText((Join-Path $global:Outside $script:Skill 'SKILL.md')) | Should -BeExactly "not ours`n"
             (Read-Tree (Join-Path $global:Moved $script:Skill))['SKILL.md'] | Should -BeExactly $script:Files['SKILL.md']
+            $old = @(Get-Leftover $global:Moved)
+            $old.Count | Should -Be 1
+            [IO.File]::ReadAllText((Join-Path $old[0].FullName 'SKILL.md')) | Should -BeExactly "old`n"
             Join-Path $repo '.claude' | Should -Not -Exist
             Join-Path $repo '.agents' | Should -Not -Exist
         }

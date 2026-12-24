@@ -310,8 +310,10 @@ function Undo-Install {
     for ($i = $Targets.Count - 1; $i -ge 0; $i--) {
         $t = $Targets[$i]
         if ($t.State -ne 'planned') {
+            $checked = $false
             try {
                 Assert-Destination $t
+                $checked = $true
                 # This run's staged copy goes first, so a failed restore
                 # below cannot leave it behind to load as a second skill.
                 # Failing to remove it must not stop the restore.
@@ -335,7 +337,10 @@ function Undo-Install {
             catch {
                 $ok = $false
                 $msg = "Could not restore $($t.Final): $($_.Exception.Message)"
-                if ($t.HadOld -and $t.State -in 'swapped', 'moved-old') { $msg += " The copy from before this run is at $($t.Old)." }
+                if ($t.HadOld -and $t.State -in 'swapped', 'moved-old') {
+                    $msg += if ($checked) { " The copy from before this run is at $($t.Old)." }
+                    else { " The copy from before this run is still in the folder that was at $($t.Parent) when the install started." }
+                }
                 Write-Failure $msg
             }
         }
