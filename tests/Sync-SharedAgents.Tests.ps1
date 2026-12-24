@@ -276,6 +276,22 @@ Beta rules.
             $r.Output | Should -Match 'Stopped\s+Local edits in shared text: the text before the first ## heading'
         }
 
+        # git rev-parse exits 128 outside a repository, and git diff exits 1
+        # when the texts differ. Neither may stop the script.
+        It 'handles expected git exit codes when the caller stops on failed native commands' {
+            Set-RepoRoute -RemoteText ($script:Shared -replace 'Intro\.', 'Our intro.')
+            $previous = $global:PSNativeCommandUseErrorActionPreference
+            $global:PSNativeCommandUseErrorActionPreference = $true
+            try { $r = Invoke-Sync }
+            finally { $global:PSNativeCommandUseErrorActionPreference = $previous }
+
+            $r.ExitCode | Should -Be 1
+            $r.Output | Should -Match 'Shared source: .*\(a local copy of gh-misc-tools\)'
+            $r.Output | Should -Match '\+Intro\.'
+            $r.Output | Should -Match 'Stopped\s+Local edits in shared text: the text before the first ## heading'
+            $r.Error | Should -Not -Match 'non-zero exit code'
+        }
+
         It 'removes a section that the shared copy no longer has' {
             $old = $script:Shared + "`n## Gamma`n`nGamma rules.`n"
             Set-SharedHistory -Versions $old

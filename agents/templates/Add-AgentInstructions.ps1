@@ -97,6 +97,9 @@ if ($PSVersionTable.PSVersion -lt [version]'7.2') {
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
+# The script reads native exit codes itself, so a caller's setting must not
+# turn an expected non-zero exit, such as git diff's 1, into a stop.
+$PSNativeCommandUseErrorActionPreference = $false
 
 $SourceFiles = @(
     'AGENTS.md'

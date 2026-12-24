@@ -148,6 +148,20 @@ Describe 'Add-AgentInstructions.ps1' {
             Get-TreeSnapshot $target | Should -Be $before
         }
 
+        # git diff exits 1 when the files differ, which must not stop the script.
+        It 'shows the differences when the caller stops on failed native commands' {
+            Write-TargetFile $target 'CLAUDE.md' "Local pointer`n"
+            $previous = $global:PSNativeCommandUseErrorActionPreference
+            $global:PSNativeCommandUseErrorActionPreference = $true
+            try { $r = Invoke-Installer @{ TargetRepo = $target; Template = 'client' } }
+            finally { $global:PSNativeCommandUseErrorActionPreference = $previous }
+
+            $r.ExitCode | Should -Be 2
+            $r.Output | Should -Match '-Local pointer'
+            $r.Error | Should -Match 'rerun with -Replace'
+            $r.Error | Should -Not -Match 'non-zero exit code'
+        }
+
         It 'replaces the file and keeps a backup with -<Switch>' -ForEach @(@{ Switch = 'Replace' }, @{ Switch = 'Force' }) {
             Write-TargetFile $target 'CLAUDE.md' "Local pointer`n"
             $r = Invoke-Installer @{ TargetRepo = $target; Template = 'client'; $Switch = $true }
