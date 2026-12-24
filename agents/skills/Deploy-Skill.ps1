@@ -123,6 +123,9 @@ if ($PSVersionTable.PSVersion -lt [version]'7.2') {
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
+# Every native command's exit code is checked here, so a caller's setting
+# must not turn an expected non-zero exit into a stop.
+$PSNativeCommandUseErrorActionPreference = $false
 
 $SkillNamePattern = '^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$'
 $OwnerPattern = '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$'
@@ -249,12 +252,15 @@ function Assert-Destination {
     }
 }
 
-# Unix only: whether the owner may run the file. PowerShell 7.2 runs on
-# .NET 6, which cannot read file modes, so this asks test(1).
+# Unix only: whether the owner execute bit is set, which is what git
+# records as mode 100755. PowerShell 7.2 runs on .NET 6, which cannot read
+# file modes, so this reads the mode column of ls(1) ("-rwxr-xr-x").
 function Test-Executable {
     param([string]$Path)
-    & test -x $Path
-    return $LASTEXITCODE -eq 0
+    $ls = (Get-Command ls -CommandType Application -TotalCount 1 -ErrorAction Stop).Source
+    $out = @(& $ls -ld $Path)
+    if ($LASTEXITCODE -ne 0 -or $out.Count -eq 0 -or "$($out[0])".Length -lt 10) { throw "Could not read the mode of $Path." }
+    return "$($out[0])"[3] -cin 'x', 's'
 }
 
 # Relative path (with forward slashes, exact letter case) to SHA-256 of
@@ -530,7 +536,7 @@ try {
                 [void][IO.Directory]::CreateDirectory((Split-Path -Parent $dest))
                 [IO.File]::WriteAllBytes($dest, [byte[]]$f.Bytes)
                 if ($f.Executable -and -not $IsWindows) {
-                    & chmod +x $dest
+                    & (Get-Command chmod -CommandType Application -TotalCount 1 -ErrorAction Stop).Source +x $dest
                     if ($LASTEXITCODE -ne 0) { throw "Could not make $dest executable." }
                 }
             }
@@ -567,10 +573,14 @@ try {
     $leftovers = @()
     foreach ($t in $toInstall) {
         if (-not $t.HadOld) { continue }
-        try {
-            Assert-Destination $t
-            Remove-Item -LiteralPath $t.Old -Recurse -Force
+        try { Assert-Destination $t }
+        catch {
+            # The path now leads elsewhere, so deleting through it would hit
+            # someone else's folder.
+            $leftovers += "Did not remove the previous copy $($t.Old): $($_.Exception.Message) It is still in the folder that was at $($t.Parent) when the install started. Delete it there, not through $($t.Parent) as it is now."
+            continue
         }
+        try { Remove-Item -LiteralPath $t.Old -Recurse -Force }
         catch { $leftovers += "Could not remove the previous copy at $($t.Old): $($_.Exception.Message) Delete it by hand." }
     }
 

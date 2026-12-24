@@ -672,6 +672,28 @@ Describe 'Deploy-Skill.ps1' {
             Join-Path $repo '.agents' | Should -Not -Exist
         }
 
+        It 'does not swap through .claude/skills after it became a link' {
+            Write-Tree (Join-Path $repo '.claude/skills' $script:Skill) ([ordered]@{ 'SKILL.md' = "old`n" })
+            Write-Tree (Join-Path $global:Outside $script:Skill) ([ordered]@{ 'SKILL.md' = "not ours`n" })
+            Set-SkillSource
+            Mock Rename-Item { Microsoft.PowerShell.Management\Rename-Item -LiteralPath $LiteralPath -NewName $NewName }
+            Mock Rename-Item {
+                Microsoft.PowerShell.Management\Rename-Item -LiteralPath $LiteralPath -NewName $NewName
+                [IO.Directory]::Move((Join-Path $global:Repo '.claude' 'skills'), $global:Moved)
+                New-TestLink -Path (Join-Path $global:Repo '.claude' 'skills') -Target $global:Outside
+            } -ParameterFilter { $NewName -eq 'my-skill' -and $LiteralPath -match '[\\/]\.github[\\/]skills[\\/]\.my-skill\.new-' }
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match ('Install failed: ' + [regex]::Escape((Join-Path $repo '.claude' 'skills')) + ' leads to ' +
+                [regex]::Escape($global:Outside))
+            @(Get-ChildItem -LiteralPath $global:Outside -Force).Name | Should -Be @($script:Skill)
+            (Read-Tree $global:Outside).Keys | Should -Be @("$script:Skill/SKILL.md")
+            [IO.File]::ReadAllText((Join-Path $global:Outside $script:Skill 'SKILL.md')) | Should -BeExactly "not ours`n"
+            (Read-Tree (Join-Path $global:Moved $script:Skill))['SKILL.md'] | Should -BeExactly "old`n"
+            Join-Path $repo '.github' | Should -Not -Exist
+        }
+
         It 'does not remove the previous copy through a repository folder that became a link' {
             Write-Tree (Join-Path $repo '.github/skills' $script:Skill) ([ordered]@{ 'SKILL.md' = "old`n" })
             Set-SkillSource
@@ -690,8 +712,10 @@ Describe 'Deploy-Skill.ps1' {
 
             $global:OldName | Should -Match '^\.my-skill\.old-[0-9a-f]{12}$'
             $r.ExitCode | Should -Be 1
-            $r.Error | Should -Match ('Could not remove the previous copy at ' +
+            $r.Error | Should -Match ('Did not remove the previous copy ' +
                 [regex]::Escape((Join-Path $repo '.github' 'skills' $global:OldName)) + ': .* leads to ')
+            $r.Error | Should -Match ('not through ' + [regex]::Escape((Join-Path $repo '.github' 'skills')))
+            $r.Error | Should -Not -Match 'Delete it by hand'
             [IO.File]::ReadAllText((Join-Path $global:Outside '.github' 'skills' $global:OldName 'keep.md')) | Should -BeExactly "not ours`n"
             (Read-Tree (Join-Path $global:Moved '.github/skills' $script:Skill))['SKILL.md'] | Should -BeExactly $script:Files['SKILL.md']
             (Read-Tree (Join-Path $global:Moved '.github/skills' $global:OldName))['SKILL.md'] | Should -BeExactly "old`n"
