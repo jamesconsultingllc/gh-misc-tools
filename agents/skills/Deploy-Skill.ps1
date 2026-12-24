@@ -284,8 +284,8 @@ function Get-InstalledFile {
 }
 
 # True if Folder is still a real folder holding exactly Expected, a map
-# from Get-InstalledFile or the download. Used right before this run moves
-# or deletes an install folder, so a copy someone else put there is kept.
+# from Get-InstalledFile. Used right before this run moves or deletes an
+# install folder, so a copy someone else put there is kept.
 function Test-SameInstall {
     param([string]$Folder, $Expected)
     try {
@@ -305,15 +305,18 @@ function Test-SameInstall {
 # created for it. Each step checks the target's path first. Returns $false
 # if anything could not be put back; each such item is named on stderr.
 function Undo-Install {
-    param($Targets, $Wanted)
+    param($Targets)
     $ok = $true
     for ($i = $Targets.Count - 1; $i -ge 0; $i--) {
         $t = $Targets[$i]
         if ($t.State -ne 'planned') {
             try {
                 Assert-Destination $t
+                # This run's staged copy goes first, so a failed restore
+                # below cannot leave it behind to load as a second skill.
+                if (Test-Path -LiteralPath $t.New) { Remove-Item -LiteralPath $t.New -Recurse -Force }
                 if ($t.State -eq 'swapped') {
-                    if (-not (Test-SameInstall $t.Final $Wanted)) {
+                    if (-not (Test-SameInstall $t.Final $t.Mine)) {
                         throw "$($t.Final) was replaced after this run installed it. It was left as it is." +
                             $(if ($t.HadOld) { " The copy from before this run is at $($t.Old)." } else { '' })
                     }
@@ -321,10 +324,9 @@ function Undo-Install {
                     $t.State = if ($t.HadOld) { 'moved-old' } else { 'staged' }
                 }
                 if ($t.State -eq 'moved-old') {
-                    Rename-Item -LiteralPath $t.Old -NewName $t.Leaf
-                    $t.State = 'staged'
+                    try { Rename-Item -LiteralPath $t.Old -NewName $t.Leaf }
+                    catch { throw "$($_.Exception.Message) The copy from before this run is at $($t.Old)." }
                 }
-                if (Test-Path -LiteralPath $t.New) { Remove-Item -LiteralPath $t.New -Recurse -Force }
                 $t.State = 'planned'
             }
             catch {
@@ -500,7 +502,7 @@ try {
             Final = $final; Leaf = $SkillName
             New = Join-Path $parent ".$SkillName.new-$id"; Old = Join-Path $parent ".$SkillName.old-$id"
             Created = [Collections.Generic.List[string]]::new()
-            HadOld = $false; Seen = $null; Added = @(); Changed = @(); Removed = @(); Unchanged = $false
+            HadOld = $false; Seen = $null; Mine = $null; Added = @(); Changed = @(); Removed = @(); Unchanged = $false
             State = 'planned'
         }
         Assert-Destination $t
@@ -565,6 +567,9 @@ try {
                     if ($LASTEXITCODE -ne 0) { throw "Could not make $dest executable." }
                 }
             }
+            # This copy as the filesystem reports it, which a rollback checks
+            # before removing it (some filesystems show every file executable).
+            $t.Mine = Get-InstalledFile -Folder $t.New
         }
         foreach ($t in $toInstall) {
             Assert-Destination $t
@@ -586,7 +591,7 @@ try {
     }
     catch {
         Write-Failure "Install failed: $($_.Exception.Message)"
-        if (Undo-Install -Targets $toInstall -Wanted $wanted) {
+        if (Undo-Install -Targets $toInstall) {
             Write-Failure 'Every install folder was put back as it was.'
         }
         else {

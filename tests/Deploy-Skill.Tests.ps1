@@ -558,6 +558,28 @@ Describe 'Deploy-Skill.ps1' {
             Get-Leftover $repo | Should -BeNullOrEmpty
         }
 
+        It 'names the copy from before this run when a folder appears between the two renames' {
+            Write-Tree (Join-Path $repo '.github/skills' $script:Skill) ([ordered]@{ 'SKILL.md' = "old`n" })
+            Set-SkillSource
+            $global:AppearingSkill = Join-Path $repo '.github' 'skills' $script:Skill
+            Mock Rename-Item { Microsoft.PowerShell.Management\Rename-Item -LiteralPath $LiteralPath -NewName $NewName }
+            Mock Rename-Item {
+                [void][IO.Directory]::CreateDirectory($global:AppearingSkill)
+                [IO.File]::WriteAllText((Join-Path $global:AppearingSkill 'SKILL.md'), "someone else's skill`n")
+                Microsoft.PowerShell.Management\Rename-Item -LiteralPath $LiteralPath -NewName $NewName
+            } -ParameterFilter { $NewName -eq 'my-skill' -and $LiteralPath -match '\.my-skill\.new-' }
+            $r = Invoke-Deployer @{ SkillName = $script:Skill; TargetRepoPath = $repo; Agent = 'copilot' }
+
+            $r.ExitCode | Should -Be 1
+            $r.Error | Should -Match ([regex]::Escape($global:AppearingSkill) + ' appeared after the plan was made')
+            $r.Error | Should -Match ('The copy from before this run is at ' +
+                [regex]::Escape((Join-Path $repo '.github' 'skills')) + '[\\/]\.my-skill\.old-[0-9a-f]{12}')
+            [IO.File]::ReadAllText((Join-Path $global:AppearingSkill 'SKILL.md')) | Should -BeExactly "someone else's skill`n"
+            $old = @(Get-Leftover $repo)
+            $old.Count | Should -Be 1
+            [IO.File]::ReadAllText((Join-Path $old[0].FullName 'SKILL.md')) | Should -BeExactly "old`n"
+        }
+
         It 'leaves alone an installed skill that another process replaced after the plan was made' {
             foreach ($root in '.github/skills', '.claude/skills') { Write-Tree (Join-Path $repo $root $script:Skill) ([ordered]@{ 'SKILL.md' = "old`n" }) }
             Set-SkillSource
