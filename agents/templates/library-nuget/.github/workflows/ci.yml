@@ -19,10 +19,23 @@ name: CI
 #   where it is safe. Set these repository variables to a JSON runner label:
 #     LINUX_RUNNER    e.g. ["self-hosted","linux"]    build-test
 #     WINDOWS_RUNNER  e.g. ["self-hosted","windows"]  publish-rc, publish-stable
-#   Exceptions:
-#     - A pull request whose branch is not in this repository (a fork, or a
-#       deleted source repository) always uses a GitHub-hosted runner: it
-#       runs untrusted code.
+#   This file cannot keep a self-hosted runner safe: a pull request runs the
+#   workflow from its own branch, so a fork can rewrite runs-on. GitHub's
+#   settings are what protect the runners:
+#     - Give no public repository a self-hosted runner. Limit each
+#       organization runner group to selected repositories (and, where the
+#       plan offers it, to selected workflows at a protected ref). Runner
+#       groups are closed to public repositories by default; keep them so.
+#     - In a private repository, leave "Run workflows from fork pull
+#       requests" off, or turn on "Require approval for fork pull request
+#       workflows" and approve a run only after reading its changes,
+#       .github/workflows included. In a public repository, require
+#       approval for all outside contributors.
+#   Within those settings:
+#     - build-test sends a pull request whose branch is not in this
+#       repository (a fork, or a deleted source repository) to a
+#       GitHub-hosted runner. That is a convenience for approved runs, not
+#       a guard: the pull request can edit the condition.
 #     - github-release always uses a GitHub-hosted runner. It holds the only
 #       token that can write releases, and a shared self-hosted runner may
 #       have run pull request code in build-test first.
@@ -103,8 +116,10 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────
   build-test:
     name: Build, Test, Analyze
-    # A pull request from outside this repository runs untrusted code: always
-    # on a GitHub-hosted runner. A missing source repository counts as outside.
+    # Sends a pull request from outside this repository (a missing source
+    # repository counts as outside) to a GitHub-hosted runner. A fork can
+    # edit this line, so it is a convenience, not a guard; the repository
+    # and runner settings in the header protect self-hosted runners.
     runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && '"ubuntu-latest"') || vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     permissions:
       contents: read

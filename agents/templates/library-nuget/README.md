@@ -39,9 +39,14 @@ Every job starts read-only. No checkout keeps the token in `.git/config` (`persi
 | Public | GitHub-hosted runners, the defaults in `ci.yml` (`ubuntu-latest` and `windows-latest`). They are free for public repositories and start clean for every job. |
 | Private | Self-hosted runners where it is safe, because hosted minutes are billed. Set the repository variable `LINUX_RUNNER` (for `build-test`) or `WINDOWS_RUNNER` (for the publish jobs) to a JSON runner label, for example `["self-hosted","linux"]`. |
 
-Exceptions, whatever the variables say:
+`ci.yml` cannot keep a self-hosted runner safe by itself. A pull request runs the workflow file from its own branch, so a pull request from a fork can rewrite `runs-on` and reach any runner the repository may use. GitHub's settings are what protect the runners:
 
-- A pull request whose branch is not in this repository always runs on a GitHub-hosted runner, because it runs untrusted code. That covers forks, and a pull request whose source repository was deleted.
+- Give no public repository a self-hosted runner. Limit each organization runner group to selected repositories (and, where your plan offers it, to selected workflows at a protected ref). Runner groups are closed to public repositories by default; keep them so.
+- In a private repository, leave **Run workflows from fork pull requests** off, or turn on **Require approval for fork pull request workflows** and approve a run only after reading its changes, `.github/workflows` included. In a public repository, require approval for all outside contributors.
+
+Within those settings, whatever the variables say:
+
+- `build-test` sends a pull request whose branch is not in this repository to a GitHub-hosted runner. That covers forks, and a pull request whose source repository was deleted. It is a convenience for approved runs, not a guard: the pull request can edit the condition.
 - `github-release` always runs on a GitHub-hosted runner. It holds the only token that can write releases, and a shared self-hosted runner may have run pull request code in `build-test` first.
 - `build-test` on a self-hosted runner still runs code from every branch and same-repository pull request, including dependency updates. Store no other secrets on that runner: the only one the job gets is `SONAR_TOKEN`, on pushes. Do not share the runner with the publish jobs.
 - `publish-rc` and `publish-stable` get a token that can sign and publish. Point `WINDOWS_RUNNER` at a self-hosted runner only if it is dedicated to trusted release jobs (ephemeral, or running nothing else). Otherwise leave it unset, and say why in a comment next to `runs-on`.
